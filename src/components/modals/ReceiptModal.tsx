@@ -49,6 +49,10 @@ function loadSavedFormat(): ReceiptPaperFormat {
   return '80mm';
 }
 
+function asStr(val: unknown, fallback = ''): string {
+  return typeof val === 'string' ? val : fallback;
+}
+
 function loadSavedTemplate(brand: BrandConfig): {
   config: ReceiptTemplateConfig;
   isCustomized: boolean;
@@ -57,26 +61,57 @@ function loadSavedTemplate(brand: BrandConfig): {
   try {
     const raw = localStorage.getItem(TEMPLATE_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<ReceiptTemplateConfig>;
-      const hasCustomQris = Boolean(
-        parsed.qrisPayload?.trim() || parsed.qrisImageUrl?.trim()
-      );
+      const parsedUnknown: unknown = JSON.parse(raw);
+      if (!parsedUnknown || typeof parsedUnknown !== 'object' || Array.isArray(parsedUnknown)) {
+        return { config: defaults, isCustomized: false };
+      }
+      const parsed = parsedUnknown as Record<string, unknown>;
+      const qrisPayload = asStr(parsed.qrisPayload, '');
+      const qrisImageUrl = asStr(parsed.qrisImageUrl, '');
+      const hasCustomQris = Boolean(qrisPayload.trim() || qrisImageUrl.trim());
+      const rawStoreName = asStr(parsed.storeName, '');
       const migratedStoreName =
-        !parsed.storeName || parsed.storeName === 'BakeFlow Artisan Bakery'
+        !rawStoreName || rawStoreName === 'BakeFlow Artisan Bakery'
           ? defaults.storeName
-          : parsed.storeName;
+          : rawStoreName;
+
       return {
         config: {
           ...defaults,
-          ...parsed,
           storeName: migratedStoreName,
-          ...(hasCustomQris
-            ? {}
-            : {
-                showQris: defaults.showQris,
-                qrisMode: defaults.qrisMode,
-                qrisPayload: defaults.qrisPayload,
-              }),
+          address: asStr(parsed.address, defaults.address),
+          phoneOrCode: asStr(parsed.phoneOrCode, defaults.phoneOrCode),
+          cashierName: asStr(parsed.cashierName, defaults.cashierName),
+          showLogo: typeof parsed.showLogo === 'boolean' ? parsed.showLogo : defaults.showLogo,
+          showCashier:
+            typeof parsed.showCashier === 'boolean' ? parsed.showCashier : defaults.showCashier,
+          sawtoothEdge:
+            typeof parsed.sawtoothEdge === 'boolean' ? parsed.sawtoothEdge : defaults.sawtoothEdge,
+          footerTitle: asStr(parsed.footerTitle, defaults.footerTitle),
+          footerSubtitle: asStr(parsed.footerSubtitle, defaults.footerSubtitle),
+          bluetoothPrintMode:
+            parsed.bluetoothPrintMode === 'text' || parsed.bluetoothPrintMode === 'graphic'
+              ? parsed.bluetoothPrintMode
+              : defaults.bluetoothPrintMode,
+          showQris: hasCustomQris
+            ? typeof parsed.showQris === 'boolean'
+              ? parsed.showQris
+              : defaults.showQris
+            : defaults.showQris,
+          qrisMode: hasCustomQris
+            ? parsed.qrisMode === 'image' || parsed.qrisMode === 'code'
+              ? parsed.qrisMode
+              : qrisImageUrl.trim()
+                ? 'image'
+                : 'code'
+            : defaults.qrisMode,
+          qrisImageUrl,
+          qrisPayload: hasCustomQris ? qrisPayload : defaults.qrisPayload,
+          qrisDynamicAmount:
+            typeof parsed.qrisDynamicAmount === 'boolean'
+              ? parsed.qrisDynamicAmount
+              : defaults.qrisDynamicAmount,
+          qrisLabel: asStr(parsed.qrisLabel, defaults.qrisLabel),
         },
         isCustomized: true,
       };
@@ -212,9 +247,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       : 0;
   const qrisAmount = getReceiptQrisAmount(receipt);
   const { dateStr, timeStr } = formatReceiptDateParts(receipt.date);
-  const qrisMode = template.qrisMode || (template.qrisImageUrl ? 'image' : 'code');
+  const safeItems = Array.isArray(receipt.items)
+    ? receipt.items.filter((it) => Boolean(it && typeof it === 'object'))
+    : [];
+  const safeQrisPayload = typeof template.qrisPayload === 'string' ? template.qrisPayload : '';
+  const safeQrisImageUrl = typeof template.qrisImageUrl === 'string' ? template.qrisImageUrl : '';
+  const qrisMode = template.qrisMode || (safeQrisImageUrl ? 'image' : 'code');
   const hasQrisConfigured = Boolean(
-    qrisMode === 'code' ? template.qrisPayload?.trim() : template.qrisImageUrl?.trim()
+    qrisMode === 'code' ? safeQrisPayload.trim() : safeQrisImageUrl.trim()
   );
 
   const updateTemplate = (patch: Partial<ReceiptTemplateConfig>) => {
@@ -617,9 +657,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       <input
                         type="text"
                         value={
-                          template.qrisImageUrl?.startsWith('data:')
+                          safeQrisImageUrl.startsWith('data:')
                             ? ''
-                            : template.qrisImageUrl || ''
+                            : safeQrisImageUrl
                         }
                         onChange={(e) => updateTemplate({ qrisImageUrl: e.target.value })}
                         placeholder="Atau tempel URL gambar QRIS (https://...)"
@@ -631,7 +671,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       <textarea
                         rows={2}
                         aria-label="Kode String QRIS atau Link Pembayaran"
-                        value={template.qrisPayload || ''}
+                        value={safeQrisPayload}
                         onChange={(e) => updateTemplate({ qrisPayload: e.target.value })}
                         placeholder="Tempel kode QRIS (000201...) atau link pembayaran..."
                         className="w-full px-2.5 py-1.5 rounded-lg border border-stone-200 text-[11px] font-mono text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
@@ -648,7 +688,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                           />
                           <span>Otomatis isi nominal tagihan ke QRIS (QRIS Dinamis)</span>
                         </label>
-                        {template.qrisPayload?.trim() !== DEFAULT_STORE_QRIS_PAYLOAD && (
+                        {safeQrisPayload.trim() !== DEFAULT_STORE_QRIS_PAYLOAD && (
                           <button
                             type="button"
                             onClick={() =>
@@ -807,7 +847,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-100">
-                      {receipt.items.map((it, idx) => (
+                      {safeItems.map((it, idx) => (
                         <tr key={`${it.id}-${idx}`}>
                           <td className="py-2 px-2.5 font-semibold text-stone-900">{it.name}</td>
                           <td className="py-2 px-2 text-center">{it.qty}</td>
@@ -982,7 +1022,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
                     {/* Items */}
                     <div className="space-y-2 py-0.5">
-                      {receipt.items.map((it, idx) => (
+                      {safeItems.map((it, idx) => (
                         <div key={`${it.id}-${idx}`} className="text-[12px]">
                           <p className="font-bold text-stone-900 leading-snug">{it.name}</p>
                           <div className="flex justify-between gap-2 text-stone-800">

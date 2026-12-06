@@ -86,7 +86,7 @@ export function computeCrc16Ccitt(input: string): string {
  * and recomputed CRC16-CCITT checksum. Leaves non-EMVCo strings (e.g. URLs) untouched.
  */
 export function buildDynamicQrisPayload(rawQris: string, amount: number): string {
-  const clean = (rawQris || '').trim();
+  const clean = typeof rawQris === 'string' ? rawQris.trim() : '';
   const safeAmount = Math.round(Number(amount) || 0);
   if (!clean || !clean.startsWith('000201') || safeAmount <= 0) {
     return clean;
@@ -177,24 +177,26 @@ export async function resolveReceiptQrisImageSrc(
   template?: ReceiptTemplateConfig
 ): Promise<string | null> {
   if (!template?.showQris) return null;
-  const mode = template.qrisMode || (template.qrisImageUrl ? 'image' : 'code');
+  const rawImage = typeof template.qrisImageUrl === 'string' ? template.qrisImageUrl.trim() : '';
+  const rawPayload = typeof template.qrisPayload === 'string' ? template.qrisPayload.trim() : '';
+  const mode = template.qrisMode || (rawImage ? 'image' : 'code');
   if (mode === 'code') {
-    const raw = (template.qrisPayload || '').trim();
-    if (!raw) return null;
+    if (!rawPayload) return null;
     const amount = getReceiptQrisAmount(receipt);
     const finalPayload =
       template.qrisDynamicAmount !== false && amount > 0
-        ? buildDynamicQrisPayload(raw, amount)
-        : raw;
+        ? buildDynamicQrisPayload(rawPayload, amount)
+        : rawPayload;
     return generateQrDataUrl(finalPayload, 260);
   }
-  return (template.qrisImageUrl || '').trim() || null;
+  return rawImage || null;
 }
 
 export function formatReceiptDateParts(iso: string): { dateStr: string; timeStr: string } {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) {
-    return { dateStr: iso.slice(0, 10) || '-', timeStr: '' };
+  const safeIso = typeof iso === 'string' ? iso : '';
+  const d = new Date(safeIso);
+  if (!safeIso || Number.isNaN(d.getTime())) {
+    return { dateStr: safeIso.slice(0, 10) || '-', timeStr: '' };
   }
   const pad = (n: number) => String(n).padStart(2, '0');
   const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;

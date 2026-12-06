@@ -63,7 +63,10 @@ import {
   resolveShippingFee,
   rollbackProductionBatch,
   safeParseArray,
+  safeText,
+  sanitizeOrderItems,
   sanitizePreOrderRecord,
+  sanitizeProductionBatchRecord,
   updateExistingPO,
 } from './utils/erpLogic';
 import { downloadCSV, getProductFallbackImage } from './utils/format';
@@ -86,18 +89,34 @@ function loadInitialState(): AppState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return def;
     const parsed = JSON.parse(raw) as Partial<AppState>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return def;
+
     const rawProducts = Array.isArray(parsed.products) ? parsed.products : def.products;
-    const products = rawProducts.map((p) => {
-      const seedMatch = def.products.find((d) => d.id === p.id);
-      const fallback = seedMatch?.image || getProductFallbackImage(p.name, p.category);
-      return {
-        ...p,
-        bom: safeParseArray<BOMItem>(p.bom),
-        image: sanitizeImage(p.image, fallback),
-      };
-    });
-    const rawBrandName = parsed.brand?.name;
-    const rawBrandLogo = parsed.brand?.logo;
+    const products: Product[] = rawProducts
+      .filter((p): p is Product => Boolean(p && typeof p === 'object' && !Array.isArray(p)))
+      .map((p) => {
+        const name = safeText(p.name, 'Produk') || 'Produk';
+        const category = safeText(p.category, 'Roti') || 'Roti';
+        const id = safeText(p.id, `PRD-${Math.random().toString(36).slice(2, 6)}`);
+        const seedMatch = def.products.find((d) => d.id === id);
+        const fallback = seedMatch?.image || getProductFallbackImage(name, category);
+        return {
+          id,
+          name,
+          category,
+          cost: Number(p.cost) || 0,
+          price: Number(p.price) || 0,
+          stock: Number(p.stock) || 0,
+          bom: safeParseArray<BOMItem>(p.bom).filter(
+            (b): b is BOMItem => Boolean(b && typeof b === 'object')
+          ),
+          image: sanitizeImage(typeof p.image === 'string' ? p.image : '', fallback),
+        };
+      });
+
+    const rawBrand = parsed.brand && typeof parsed.brand === 'object' ? parsed.brand : undefined;
+    const rawBrandName = safeText(rawBrand?.name, '');
+    const rawBrandLogo = safeText(rawBrand?.logo, '');
     const isOldDefaultLogo =
       !rawBrandLogo ||
       rawBrandLogo.includes('bakery_brand_logo_') ||
@@ -107,28 +126,100 @@ function loadInitialState(): AppState {
         !rawBrandName || rawBrandName === 'BakeFlow Artisan Bakery'
           ? def.brand.name
           : rawBrandName,
-      subtitle: parsed.brand?.subtitle || def.brand.subtitle,
-      address: parsed.brand?.address || def.brand.address,
-      logo: isOldDefaultLogo ? SEED_IMAGES.brandLogo : sanitizeImage(rawBrandLogo, SEED_IMAGES.brandLogo),
+      subtitle: safeText(rawBrand?.subtitle, '') || def.brand.subtitle,
+      address: safeText(rawBrand?.address, '') || def.brand.address,
+      logo: isOldDefaultLogo
+        ? SEED_IMAGES.brandLogo
+        : sanitizeImage(rawBrandLogo, SEED_IMAGES.brandLogo),
     };
+
+    const ingredients: Ingredient[] = (
+      Array.isArray(parsed.ingredients) ? parsed.ingredients : def.ingredients
+    )
+      .filter((i): i is Ingredient => Boolean(i && typeof i === 'object' && !Array.isArray(i)))
+      .map((i) => ({
+        id: safeText(i.id, ''),
+        name: safeText(i.name, 'Bahan') || 'Bahan',
+        unit: safeText(i.unit, 'gr') || 'gr',
+        stock: Number(i.stock) || 0,
+        minStock: Number(i.minStock) || 0,
+        costPerUnit: Number(i.costPerUnit) || 0,
+      }));
+
+    const purchases = (Array.isArray(parsed.purchases) ? parsed.purchases : [])
+      .filter((n) => Boolean(n && typeof n === 'object' && !Array.isArray(n)))
+      .map((n) => ({
+        id: safeText(n.id, ''),
+        date: safeText(n.date, ''),
+        supplier: safeText(n.supplier, ''),
+        extraFee: Number(n.extraFee) || 0,
+        total: Number(n.total) || 0,
+        items: safeParseArray<PurchaseItem>(n.items).filter(
+          (it): it is PurchaseItem => Boolean(it && typeof it === 'object')
+        ),
+      }));
+
+    const productions = (Array.isArray(parsed.productions) ? parsed.productions : [])
+      .map((b) => sanitizeProductionBatchRecord(b))
+      .filter((b): b is NonNullable<ReturnType<typeof sanitizeProductionBatchRecord>> => b !== null);
+
     const preorders = (Array.isArray(parsed.preorders) ? parsed.preorders : [])
       .map((po) => sanitizePreOrderRecord(po))
       .filter((po): po is PreOrder => po !== null);
-    const sales = (Array.isArray(parsed.sales) ? parsed.sales : []).map((s) => ({
-      ...s,
-      items: safeParseArray<OrderLineItem>(s.items),
-      shippingFee: resolveShippingFee(s.subtotal, s.discount, s.total, s.shippingFee),
-    }));
+
+    const sales = (Array.isArray(parsed.sales) ? parsed.sales : [])
+      .filter((s) => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
+      .map((s) => {
+        const subtotal = Number(s.subtotal) || 0;
+        const discount = Number(s.discount) || 0;
+        const total = Number(s.total) || 0;
+        return {
+          id: safeText(s.id, ''),
+          date: safeText(s.date, ''),
+          customer: safeText(s.customer, 'Pelanggan Umum') || 'Pelanggan Umum',
+          payment: safeText(s.payment, 'Tunai') || 'Tunai',
+          subtotal,
+          discount,
+          shippingFee: resolveShippingFee(subtotal, discount, total, s.shippingFee),
+          total,
+          items: sanitizeOrderItems(s.items),
+        };
+      });
+
+    const cashflow = (Array.isArray(parsed.cashflow) ? parsed.cashflow : [])
+      .filter((c) => Boolean(c && typeof c === 'object' && !Array.isArray(c)))
+      .map((c) => ({
+        id: safeText(c.id, ''),
+        date: safeText(c.date, ''),
+        type: c.type === 'keluar' ? ('keluar' as const) : ('masuk' as const),
+        category: safeText(c.category, 'Lainnya') || 'Lainnya',
+        note: safeText(c.note, ''),
+        amount: Number(c.amount) || 0,
+      }));
+
+    const assets: Asset[] = (Array.isArray(parsed.assets) ? parsed.assets : def.assets)
+      .filter((a): a is Asset => Boolean(a && typeof a === 'object' && !Array.isArray(a)))
+      .map((a) => ({
+        id: safeText(a.id, ''),
+        name: safeText(a.name, 'Aset') || 'Aset',
+        category: safeText(a.category, 'Lainnya') || 'Lainnya',
+        qty: Number(a.qty) || 0,
+        price: Number(a.price) || 0,
+        purchaseDate: safeText(a.purchaseDate, ''),
+        condition: safeText(a.condition, 'Baik') || 'Baik',
+        location: safeText(a.location, ''),
+      }));
+
     return {
       brand,
       products,
-      ingredients: Array.isArray(parsed.ingredients) ? parsed.ingredients : def.ingredients,
-      purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
-      productions: Array.isArray(parsed.productions) ? parsed.productions : [],
+      ingredients,
+      purchases,
+      productions,
       preorders,
       sales,
-      cashflow: Array.isArray(parsed.cashflow) ? parsed.cashflow : [],
-      assets: Array.isArray(parsed.assets) ? parsed.assets : def.assets,
+      cashflow,
+      assets,
     };
   } catch {
     return def;
@@ -686,14 +777,33 @@ export default function App() {
     });
   };
 
+  const resetOpenModals = useCallback(() => {
+    setBrandModalOpen(false);
+    setProductModalOpen(false);
+    setEditingProduct(null);
+    setEditingBOMProduct(null);
+    setPOModalOpen(false);
+    setEditingPO(null);
+    setPayingPO(null);
+    setIngredientModalOpen(false);
+    setPurchaseNotaOpen(false);
+    setCashflowModalOpen(false);
+    setAssetModalOpen(false);
+    setEditingAsset(null);
+    setReceipt(null);
+    setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+    setActiveTab('dashboard');
+  }, []);
+
   const unpaidPOCount = state.preorders.filter(
-    (p) => p.status !== 'Dibatalkan' && Number(p.total) - Number(p.paidAmount) > 0
+    (p) => p && p.status !== 'Dibatalkan' && (Number(p.total) || 0) - (Number(p.paidAmount) || 0) > 0
   ).length;
 
   const isMobileMode = viewMode === 'mobile';
 
   return (
-    <div className={`min-h-screen ${isMobileMode ? 'bg-stone-800' : 'bg-stone-100'}`}>
+    <ErrorBoundary onReset={resetOpenModals}>
+      <div className={`min-h-screen ${isMobileMode ? 'bg-stone-800' : 'bg-stone-100'}`}>
       <ToastContainer toasts={toasts} />
 
       <div
@@ -790,24 +900,24 @@ export default function App() {
                 onPrintPO={(po) =>
                   setReceipt({
                     title: 'FAKTUR PRE-ORDER',
-                    id: po.id,
-                    date: po.orderDate,
-                    customer: po.customer,
-                    customerPhone: po.phone,
-                    dueDate: po.dueDate,
-                    note: po.note,
-                    payment: po.paidAmount >= po.total ? 'LUNAS' : 'DP / CICILAN',
-                    items: Array.isArray(po.items) ? po.items : [],
-                    subtotal: po.subtotal,
-                    discount: po.discount,
+                    id: safeText(po.id, '-'),
+                    date: safeText(po.orderDate, ''),
+                    customer: safeText(po.customer, 'Pelanggan'),
+                    customerPhone: safeText(po.phone, ''),
+                    dueDate: safeText(po.dueDate, ''),
+                    note: safeText(po.note, ''),
+                    payment: (Number(po.paidAmount) || 0) >= (Number(po.total) || 0) ? 'LUNAS' : 'DP / CICILAN',
+                    items: sanitizeOrderItems(po.items),
+                    subtotal: Number(po.subtotal) || 0,
+                    discount: Number(po.discount) || 0,
                     shippingFee: resolveShippingFee(
                       po.subtotal,
                       po.discount,
                       po.total,
                       po.shippingFee
                     ),
-                    total: po.total,
-                    paidAmount: po.paidAmount,
+                    total: Number(po.total) || 0,
+                    paidAmount: Number(po.paidAmount) || 0,
                   })
                 }
                 onOpenPayPO={(po) => setPayingPO(po)}
@@ -822,24 +932,24 @@ export default function App() {
                 onPrintPO={(po) =>
                   setReceipt({
                     title: 'FAKTUR PRE-ORDER',
-                    id: po.id,
-                    date: po.orderDate,
-                    customer: po.customer,
-                    customerPhone: po.phone,
-                    dueDate: po.dueDate,
-                    note: po.note,
-                    payment: po.paidAmount >= po.total ? 'LUNAS' : 'DP / CICILAN',
-                    items: Array.isArray(po.items) ? po.items : [],
-                    subtotal: po.subtotal,
-                    discount: po.discount,
+                    id: safeText(po.id, '-'),
+                    date: safeText(po.orderDate, ''),
+                    customer: safeText(po.customer, 'Pelanggan'),
+                    customerPhone: safeText(po.phone, ''),
+                    dueDate: safeText(po.dueDate, ''),
+                    note: safeText(po.note, ''),
+                    payment: (Number(po.paidAmount) || 0) >= (Number(po.total) || 0) ? 'LUNAS' : 'DP / CICILAN',
+                    items: sanitizeOrderItems(po.items),
+                    subtotal: Number(po.subtotal) || 0,
+                    discount: Number(po.discount) || 0,
                     shippingFee: resolveShippingFee(
                       po.subtotal,
                       po.discount,
                       po.total,
                       po.shippingFee
                     ),
-                    total: po.total,
-                    paidAmount: po.paidAmount,
+                    total: Number(po.total) || 0,
+                    paidAmount: Number(po.paidAmount) || 0,
                   })
                 }
               />
@@ -1051,6 +1161,7 @@ export default function App() {
       />
 
       <OfflineIndicator />
-    </div>
+      </div>
+    </ErrorBoundary>
   );
 }

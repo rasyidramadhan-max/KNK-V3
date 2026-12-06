@@ -36,7 +36,7 @@ export function safeParseArray<T>(val: unknown): T[] {
   return [];
 }
 
-function safeText(val: unknown, fallback = ''): string {
+export function safeText(val: unknown, fallback = ''): string {
   if (typeof val === 'string') return val;
   if (typeof val === 'number' || typeof val === 'boolean') return String(val);
   if (val instanceof Date && !Number.isNaN(val.getTime())) return val.toISOString();
@@ -60,28 +60,44 @@ export function normalizePOPayments(rawPayments: unknown, fallbackDate = ''): PO
   return out;
 }
 
-export function sanitizePreOrderRecord(po: Partial<PreOrder> | null | undefined): PreOrder | null {
-  if (!po || typeof po !== 'object') return null;
-  const subtotal = Number(po.subtotal) || 0;
-  const discount = Number(po.discount) || 0;
-  const total = Number(po.total) || 0;
-  const orderDate = safeText(po.orderDate, '');
-  const items = safeParseArray<OrderLineItem>(po.items)
-    .filter((it) => it && typeof it === 'object')
+export function sanitizeOrderItems(rawItems: unknown): OrderLineItem[] {
+  return safeParseArray<unknown>(rawItems)
+    .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object' && !Array.isArray(it)))
     .map((it) => ({
       id: safeText(it.id, ''),
       name: safeText(it.name, 'Produk') || 'Produk',
       price: Number(it.price) || 0,
-      qty: Number(it.qty) || 0,
+      qty: Math.max(0, Number(it.qty) || 0),
     }));
+}
+
+function sanitizeStockDeductedMap(rawMap: unknown): Record<string, number> | undefined {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rawMap as Record<string, unknown>)) {
+    const qty = Number(v);
+    if (k && Number.isFinite(qty)) {
+      out[k] = qty;
+    }
+  }
+  return out;
+}
+
+export function sanitizePreOrderRecord(po: Partial<PreOrder> | null | undefined): PreOrder | null {
+  if (!po || typeof po !== 'object' || Array.isArray(po)) return null;
+  const subtotal = Number(po.subtotal) || 0;
+  const discount = Number(po.discount) || 0;
+  const total = Number(po.total) || 0;
+  const orderDate = safeText(po.orderDate, '');
+  const items = sanitizeOrderItems(po.items);
 
   return {
-    id: safeText(po.id, ''),
+    id: safeText(po.id, '') || `PO-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
     orderDate,
     dueDate: safeText(po.dueDate, '-') || '-',
     customer: safeText(po.customer, 'Pelanggan') || 'Pelanggan',
     phone: safeText(po.phone, ''),
-    status: typeof po.status === 'string' && po.status ? po.status : 'Menunggu',
+    status: typeof po.status === 'string' && po.status.trim() ? po.status : 'Menunggu',
     subtotal,
     discount,
     shippingFee: resolveShippingFee(subtotal, discount, total, po.shippingFee),
@@ -90,8 +106,34 @@ export function sanitizePreOrderRecord(po: Partial<PreOrder> | null | undefined)
     note: safeText(po.note, ''),
     items,
     payments: normalizePOPayments(po.payments, orderDate),
-    stockDeducted: po.stockDeducted ?? po.status === 'Selesai',
-    stockDeductedItems: po.stockDeductedItems,
+    stockDeducted: Boolean(po.stockDeducted ?? po.status === 'Selesai'),
+    stockDeductedItems: sanitizeStockDeductedMap(po.stockDeductedItems),
+  };
+}
+
+export function sanitizeProductionBatchRecord(
+  batch: Partial<ProductionBatch> | null | undefined
+): ProductionBatch | null {
+  if (!batch || typeof batch !== 'object' || Array.isArray(batch)) return null;
+  const materialsUsed: MaterialUsed[] = safeParseArray<unknown>(batch.materialsUsed)
+    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object' && !Array.isArray(m)))
+    .map((m) => ({
+      ingredientId: safeText(m.ingredientId, ''),
+      name: safeText(m.name, 'Bahan') || 'Bahan',
+      unit: safeText(m.unit, 'unit') || 'unit',
+      qty: Number(m.qty) || 0,
+    }));
+
+  return {
+    id: safeText(batch.id, '') || `BCH-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+    date: safeText(batch.date, ''),
+    productId: safeText(batch.productId, ''),
+    productName: safeText(batch.productName, 'Produk') || 'Produk',
+    poId: safeText(batch.poId, ''),
+    qty: Number(batch.qty) || 0,
+    totalCost: Number(batch.totalCost) || 0,
+    note: safeText(batch.note, ''),
+    materialsUsed,
   };
 }
 
@@ -210,11 +252,23 @@ export function previewProductionMaterials(
   return { items, enough, estimatedCost };
 }
 
-export function parsePOIds(poIdStr?: string): string[] {
+export function parsePOIds(poIdStr?: unknown): string[] {
   if (!poIdStr) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const part of poIdStr.split(',')) {
+  if (Array.isArray(poIdStr)) {
+    for (const part of poIdStr) {
+      const trimmed = safeText(part, '').trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+    return out;
+  }
+  const str = safeText(poIdStr, '').trim();
+  if (!str) return [];
+  for (const part of str.split(',')) {
     const trimmed = part.trim();
     if (trimmed && !seen.has(trimmed)) {
       seen.add(trimmed);
@@ -224,11 +278,12 @@ export function parsePOIds(poIdStr?: string): string[] {
   return out;
 }
 
-export function normalizePOIds(poIds?: string[], poId?: string): string[] {
+export function normalizePOIds(poIds?: unknown, poId?: unknown): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const id of [...(poIds || []), ...parsePOIds(poId)]) {
-    const trimmed = id.trim();
+  const arrIds = Array.isArray(poIds) ? poIds : [];
+  for (const id of [...arrIds, ...parsePOIds(poId)]) {
+    const trimmed = safeText(id, '').trim();
     if (trimmed && !seen.has(trimmed)) {
       seen.add(trimmed);
       out.push(trimmed);
@@ -329,11 +384,15 @@ export function executeProductionBatch(
 }
 
 export function rollbackProductionBatch(state: AppState, batchId: string): AppState {
-  const target = state.productions.find((b) => b.id === batchId);
+  const target = state.productions.find((b) => b && b.id === batchId);
   if (!target) return state;
 
+  const usedMaterials = safeParseArray<MaterialUsed>(target.materialsUsed).filter(
+    (m) => m && typeof m === 'object'
+  );
+
   const nextIngredients = state.ingredients.map((ing) => {
-    const used = (target.materialsUsed || []).find((m) => m.ingredientId === ing.id);
+    const used = usedMaterials.find((m) => m.ingredientId === ing.id);
     if (!used) return ing;
     return {
       ...ing,
@@ -351,7 +410,7 @@ export function rollbackProductionBatch(state: AppState, batchId: string): AppSt
     ...state,
     ingredients: nextIngredients,
     products: nextProducts,
-    productions: state.productions.filter((b) => b.id !== batchId),
+    productions: state.productions.filter((b) => b && b.id !== batchId),
   };
 }
 
@@ -365,17 +424,19 @@ export function applyPOStatusChange(
   shortItems: string[];
   deductedDetails: string[];
 } {
-  const targetPO = state.preorders.find((p) => p.id === poId);
+  const targetPO = state.preorders.find((p) => p && p.id === poId);
   if (!targetPO) {
     return { nextState: state, stockAction: 'none', shortItems: [], deductedDetails: [] };
   }
 
-  const wasDeducted = Boolean(targetPO.stockDeducted ?? (targetPO.status === 'Selesai'));
+  const targetItems = sanitizeOrderItems(targetPO.items);
+  const wasDeducted = Boolean(targetPO.stockDeducted ?? targetPO.status === 'Selesai');
 
   // Transition into Selesai -> deduct ordered items from ready product stock
   if (nextStatus === 'Selesai' && !wasDeducted) {
     const orderedByProduct: Record<string, number> = {};
-    for (const item of targetPO.items) {
+    for (const item of targetItems) {
+      if (!item.id) continue;
       orderedByProduct[item.id] = (orderedByProduct[item.id] || 0) + Number(item.qty);
     }
 
@@ -402,7 +463,7 @@ export function applyPOStatusChange(
     });
 
     const nextPreorders = state.preorders.map((po) =>
-      po.id === poId
+      po && po.id === poId
         ? {
             ...po,
             status: nextStatus,
@@ -427,12 +488,14 @@ export function applyPOStatusChange(
   // Transition out of Selesai -> restore previously deducted product stock
   if (nextStatus !== 'Selesai' && wasDeducted) {
     const restoreMap: Record<string, number> = {};
-    if (targetPO.stockDeductedItems) {
-      for (const [id, qty] of Object.entries(targetPO.stockDeductedItems)) {
+    const savedMap = sanitizeStockDeductedMap(targetPO.stockDeductedItems);
+    if (savedMap) {
+      for (const [id, qty] of Object.entries(savedMap)) {
         restoreMap[id] = Number(qty) || 0;
       }
     } else {
-      for (const item of targetPO.items) {
+      for (const item of targetItems) {
+        if (!item.id) continue;
         restoreMap[item.id] = (restoreMap[item.id] || 0) + Number(item.qty);
       }
     }
@@ -447,7 +510,7 @@ export function applyPOStatusChange(
     });
 
     const nextPreorders = state.preorders.map((po) =>
-      po.id === poId
+      po && po.id === poId
         ? {
             ...po,
             status: nextStatus,
@@ -470,7 +533,7 @@ export function applyPOStatusChange(
   }
 
   const nextPreorders = state.preorders.map((po) =>
-    po.id === poId ? { ...po, status: nextStatus } : po
+    po && po.id === poId ? { ...po, status: nextStatus } : po
   );
   return {
     nextState: { ...state, preorders: nextPreorders },
@@ -580,7 +643,8 @@ export function updateExistingPO(
   const method = params.paymentMethod || 'Transfer';
   const customer = params.customer.trim() || targetPO.customer || 'Pelanggan PO';
 
-  const nextPayments = [...(targetPO.payments || [])];
+  const targetItems = sanitizeOrderItems(targetPO.items);
+  const nextPayments = [...normalizePOPayments(targetPO.payments, safeText(targetPO.orderDate, ''))];
   let nextCashflow = state.cashflow;
 
   if (deltaPaid !== 0) {
@@ -627,16 +691,17 @@ export function updateExistingPO(
   // If PO had already deducted ready stock (Selesai), reconcile product stock safely
   const wasDeducted = Boolean(targetPO.stockDeducted ?? (targetPO.status === 'Selesai'));
   let nextProducts = state.products;
-  let nextStockDeductedItems = targetPO.stockDeductedItems;
+  let nextStockDeductedItems = sanitizeStockDeductedMap(targetPO.stockDeductedItems);
 
   if (wasDeducted) {
     const restoreMap: Record<string, number> = {};
-    if (targetPO.stockDeductedItems) {
-      for (const [id, qty] of Object.entries(targetPO.stockDeductedItems)) {
+    if (nextStockDeductedItems) {
+      for (const [id, qty] of Object.entries(nextStockDeductedItems)) {
         restoreMap[id] = Number(qty) || 0;
       }
     } else {
-      for (const item of targetPO.items) {
+      for (const item of targetItems) {
+        if (!item.id) continue;
         restoreMap[item.id] = (restoreMap[item.id] || 0) + Number(item.qty);
       }
     }
@@ -944,25 +1009,34 @@ export function getAllocatedProductionsByPO(
 ): Record<string, Record<string, number>> {
   const result: Record<string, Record<string, number>> = {};
   const orderedByPO: Record<string, Record<string, number>> = {};
+  const safePreorders = Array.isArray(preorders) ? preorders : [];
+  const safeProductions = Array.isArray(productions) ? productions : [];
 
-  for (const po of preorders) {
-    result[po.id] = {};
-    orderedByPO[po.id] = {};
-    for (const item of po.items) {
-      orderedByPO[po.id][item.id] = (orderedByPO[po.id][item.id] || 0) + Number(item.qty);
+  for (const po of safePreorders) {
+    if (!po || typeof po !== 'object') continue;
+    const poKey = safeText(po.id, '');
+    if (!poKey) continue;
+    result[poKey] = {};
+    orderedByPO[poKey] = {};
+    for (const item of sanitizeOrderItems(po.items)) {
+      if (!item.id) continue;
+      orderedByPO[poKey][item.id] = (orderedByPO[poKey][item.id] || 0) + Number(item.qty);
     }
   }
 
   // First allocate single-PO batches directly
   const multiBatches: ProductionBatch[] = [];
-  for (const batch of productions) {
+  for (const batch of safeProductions) {
+    if (!batch || typeof batch !== 'object') continue;
+    const productKey = safeText(batch.productId, '');
+    if (!productKey) continue;
     const ids = parsePOIds(batch.poId);
     if (ids.length === 0) continue;
     if (ids.length === 1) {
       const targetId = ids[0];
       if (!result[targetId]) result[targetId] = {};
-      result[targetId][batch.productId] =
-        (result[targetId][batch.productId] || 0) + Number(batch.qty);
+      result[targetId][productKey] =
+        (result[targetId][productKey] || 0) + (Number(batch.qty) || 0);
     } else {
       multiBatches.push(batch);
     }
@@ -970,21 +1044,23 @@ export function getAllocatedProductionsByPO(
 
   // Then allocate multi-PO batches across remaining needs of linked POs (oldest first)
   for (const batch of [...multiBatches].reverse()) {
+    const productKey = safeText(batch.productId, '');
+    if (!productKey) continue;
     const ids = parsePOIds(batch.poId);
-    let remaining = Number(batch.qty);
+    let remaining = Number(batch.qty) || 0;
 
-    const matchingIds = ids.filter((id) => (orderedByPO[id]?.[batch.productId] || 0) > 0);
+    const matchingIds = ids.filter((id) => (orderedByPO[id]?.[productKey] || 0) > 0);
     const targets = matchingIds.length > 0 ? matchingIds : ids;
 
     for (const id of targets) {
       if (remaining <= 0) break;
       if (!result[id]) result[id] = {};
-      const ordered = orderedByPO[id]?.[batch.productId] || 0;
-      const current = result[id][batch.productId] || 0;
+      const ordered = orderedByPO[id]?.[productKey] || 0;
+      const current = result[id][productKey] || 0;
       const need = Math.max(0, ordered - current);
       if (need > 0) {
         const give = Math.min(remaining, need);
-        result[id][batch.productId] = current + give;
+        result[id][productKey] = current + give;
         remaining -= give;
       }
     }
@@ -993,7 +1069,7 @@ export function getAllocatedProductionsByPO(
     if (remaining > 0 && targets.length > 0) {
       const firstId = targets[0];
       if (!result[firstId]) result[firstId] = {};
-      result[firstId][batch.productId] = (result[firstId][batch.productId] || 0) + remaining;
+      result[firstId][productKey] = (result[firstId][productKey] || 0) + remaining;
     }
   }
 
@@ -1005,11 +1081,19 @@ export function getPOProductionProgress(
   productions: ProductionBatch[],
   allPreorders?: PreOrder[]
 ) {
-  const allocated = getAllocatedProductionsByPO(allPreorders || [po], productions);
-  const producedByProduct: Record<string, number> = allocated[po.id] || {};
+  if (!po || typeof po !== 'object') {
+    return { producedByProduct: {}, allDone: false };
+  }
+  const poKey = safeText(po.id, '');
+  const poItems = sanitizeOrderItems(po.items);
+  const allocated = getAllocatedProductionsByPO(
+    Array.isArray(allPreorders) ? allPreorders : [po],
+    productions
+  );
+  const producedByProduct: Record<string, number> = (poKey && allocated[poKey]) || {};
   const allDone =
-    po.items.length > 0 &&
-    po.items.every((it) => (producedByProduct[it.id] || 0) >= Number(it.qty));
+    poItems.length > 0 &&
+    poItems.every((it) => (producedByProduct[it.id] || 0) >= Number(it.qty));
   return { producedByProduct, allDone };
 }
 
@@ -1041,23 +1125,29 @@ export function aggregateMultiplePOItems(
   totalRemainPcs: number;
   readyPOIds: string[];
 } {
-  const pool = allPreorders && allPreorders.length > 0 ? allPreorders : selectedPOs;
+  const safeSelected = Array.isArray(selectedPOs) ? selectedPOs.filter((p) => p && typeof p === 'object') : [];
+  const safeProducts = Array.isArray(products) ? products.filter((p) => p && typeof p === 'object') : [];
+  const pool =
+    Array.isArray(allPreorders) && allPreorders.length > 0 ? allPreorders : safeSelected;
   const allocated = getAllocatedProductionsByPO(pool, productions);
   const byProduct = new Map<string, MultiPOProductNeed>();
   const readyPOIds: string[] = [];
 
-  for (const po of selectedPOs) {
-    const poProducedMap = allocated[po.id] || {};
+  for (const po of safeSelected) {
+    const poId = safeText(po.id, '');
+    const poItems = sanitizeOrderItems(po.items);
+    const poProducedMap = (poId && allocated[poId]) || {};
     const poAllDone =
-      po.items.length > 0 &&
-      po.items.every((it) => (poProducedMap[it.id] || 0) >= Number(it.qty));
-    if (poAllDone && po.status !== 'Siap Diambil') {
-      readyPOIds.push(po.id);
+      poItems.length > 0 &&
+      poItems.every((it) => (poProducedMap[it.id] || 0) >= Number(it.qty));
+    if (poAllDone && po.status !== 'Siap Diambil' && poId) {
+      readyPOIds.push(poId);
     }
 
     // Sum per-product quantities inside this PO in case a PO had duplicate lines
     const poItemMap = new Map<string, { name: string; qty: number }>();
-    for (const it of po.items) {
+    for (const it of poItems) {
+      if (!it.id) continue;
       const prev = poItemMap.get(it.id);
       if (prev) {
         prev.qty += Number(it.qty);
@@ -1067,7 +1157,7 @@ export function aggregateMultiplePOItems(
     }
 
     for (const [productId, line] of poItemMap.entries()) {
-      const prodObj = products.find((p) => p.id === productId);
+      const prodObj = safeProducts.find((p) => p.id === productId);
       const poDone = poProducedMap[productId] || 0;
       const poRemain = Math.max(0, line.qty - poDone);
 
@@ -1075,7 +1165,7 @@ export function aggregateMultiplePOItems(
       if (!entry) {
         entry = {
           productId,
-          name: prodObj?.name || line.name,
+          name: safeText(prodObj?.name, line.name) || line.name,
           currentStock: Number(prodObj?.stock || 0),
           totalOrdered: 0,
           totalProduced: 0,
@@ -1089,9 +1179,9 @@ export function aggregateMultiplePOItems(
       entry.totalProduced += Math.min(line.qty, poDone);
       entry.remainQty += poRemain;
       entry.poBreakdown.push({
-        poId: po.id,
-        customer: po.customer,
-        dueDate: po.dueDate,
+        poId,
+        customer: safeText(po.customer, 'Pelanggan') || 'Pelanggan',
+        dueDate: safeText(po.dueDate, '-') || '-',
         orderedQty: line.qty,
         remainQty: poRemain,
       });
@@ -1312,18 +1402,8 @@ export function parseBackupPayload(
   const productions: ProductionBatch[] = (
     Array.isArray(candidateState.productions) ? candidateState.productions : []
   )
-    .filter((b): b is ProductionBatch => Boolean(b && typeof b === 'object'))
-    .map((b) => ({
-      id: safeText(b.id, ''),
-      date: safeText(b.date, ''),
-      productId: safeText(b.productId, ''),
-      productName: safeText(b.productName, ''),
-      poId: safeText(b.poId, ''),
-      qty: Number(b.qty) || 0,
-      totalCost: Number(b.totalCost) || 0,
-      note: safeText(b.note, ''),
-      materialsUsed: safeParseArray<MaterialUsed>(b.materialsUsed),
-    }));
+    .map((b) => sanitizeProductionBatchRecord(b))
+    .filter((b): b is ProductionBatch => b !== null);
 
   const preorders: PreOrder[] = (
     Array.isArray(candidateState.preorders) ? candidateState.preorders : []

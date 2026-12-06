@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pencil, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import type { OrderLineItem, PaymentMethod, PreOrder, Product } from '../../types/erp';
-import { calculatePOTotals } from '../../utils/erpLogic';
+import {
+  calculatePOTotals,
+  normalizePOPayments,
+  safeText,
+  sanitizeOrderItems,
+} from '../../utils/erpLogic';
 import { formatRupiah, getProductFallbackImage } from '../../utils/format';
 
 export interface PreOrderFormPayload {
@@ -60,20 +65,25 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
           ? Number(editingPO.shippingFee) || 0
           : Math.max(
               0,
-              Number(editingPO.total) -
-                Math.max(0, Number(editingPO.subtotal) - Number(editingPO.discount))
+              (Number(editingPO.total) || 0) -
+                Math.max(0, (Number(editingPO.subtotal) || 0) - (Number(editingPO.discount) || 0))
             );
-      const lastPaymentMethod = editingPO.payments?.[editingPO.payments.length - 1]?.method;
+      const paymentHistory = normalizePOPayments(editingPO.payments);
+      const lastPaymentMethod = paymentHistory[paymentHistory.length - 1]?.method;
       const initialMethod: PaymentMethod =
         lastPaymentMethod === 'Tunai' || lastPaymentMethod === 'QRIS' || lastPaymentMethod === 'Transfer'
           ? lastPaymentMethod
           : 'Transfer';
 
-      setCustomer(editingPO.customer || '');
-      setPhone(editingPO.phone || '');
-      setDueDate(editingPO.dueDate || new Date(Date.now() + 86400000).toISOString().slice(0, 10));
-      setNote(editingPO.note || '');
-      setItems((editingPO.items || []).map((it) => ({ ...it })));
+      const tomorrowStr = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+      const rawDue = safeText(editingPO.dueDate, '');
+      const validDue = /^\d{4}-\d{2}-\d{2}/.test(rawDue) ? rawDue.slice(0, 10) : tomorrowStr;
+
+      setCustomer(safeText(editingPO.customer, ''));
+      setPhone(safeText(editingPO.phone, ''));
+      setDueDate(validDue);
+      setNote(safeText(editingPO.note, ''));
+      setItems(sanitizeOrderItems(editingPO.items));
       setDiscount(String(Number(editingPO.discount) || 0));
       setShippingFee(String(inferredOngkir));
       setDp(String(Number(editingPO.paidAmount) || 0));
@@ -92,23 +102,30 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
     }
   }, [isOpen, editingPO]);
 
+  const safeProducts = useMemo(
+    () => (Array.isArray(products) ? products.filter((p): p is Product => Boolean(p && typeof p === 'object')) : []),
+    [products]
+  );
+
   const categories = useMemo(() => {
-    const extra = Array.from(new Set(products.map((p) => p.category).filter(Boolean)));
+    const extra = Array.from(
+      new Set(safeProducts.map((p) => safeText(p.category, '')).filter(Boolean))
+    );
     const merged = [...DEFAULT_CATEGORIES];
     for (const c of extra) {
       if (!merged.includes(c)) merged.push(c);
     }
     return merged;
-  }, [products]);
+  }, [safeProducts]);
 
   const filteredProducts = useMemo(
     () =>
-      products.filter(
+      safeProducts.filter(
         (p) =>
-          (category === 'Semua' || p.category === category) &&
-          p.name.toLowerCase().includes(search.toLowerCase())
+          (category === 'Semua' || safeText(p.category, '') === category) &&
+          safeText(p.name, '').toLowerCase().includes(search.toLowerCase())
       ),
-    [products, category, search]
+    [safeProducts, category, search]
   );
 
   if (!isOpen) return null;

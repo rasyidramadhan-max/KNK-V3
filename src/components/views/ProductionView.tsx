@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import type { Ingredient, PreOrder, Product, ProductionBatch } from '../../types/erp';
+import type { Ingredient, MaterialUsed, PreOrder, Product, ProductionBatch } from '../../types/erp';
 import {
   aggregateMultiplePOItems,
   calculateBOMCost,
   getPOProductionProgress,
   previewProductionMaterials,
+  safeParseArray,
+  safeText,
+  sanitizeOrderItems,
 } from '../../utils/erpLogic';
 import { formatDate, formatRupiah, getProductFallbackImage } from '../../utils/format';
 
@@ -43,15 +46,32 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
   onOpenBOMModal,
   onNotify,
 }) => {
+  const safeProducts = useMemo(
+    () => (Array.isArray(products) ? products.filter((p): p is Product => Boolean(p && typeof p === 'object')) : []),
+    [products]
+  );
+  const safeIngredients = useMemo(
+    () => (Array.isArray(ingredients) ? ingredients.filter((i): i is Ingredient => Boolean(i && typeof i === 'object')) : []),
+    [ingredients]
+  );
+  const safePreorders = useMemo(
+    () => (Array.isArray(preorders) ? preorders.filter((p): p is PreOrder => Boolean(p && typeof p === 'object')) : []),
+    [preorders]
+  );
+  const safeProductions = useMemo(
+    () => (Array.isArray(productions) ? productions.filter((b): b is ProductionBatch => Boolean(b && typeof b === 'object')) : []),
+    [productions]
+  );
+
   const [selectedPoIds, setSelectedPoIds] = useState<string[]>([]);
-  const [selectedProductId, setSelectedProductId] = useState(products[0]?.id || '');
+  const [selectedProductId, setSelectedProductId] = useState(safeProducts[0]?.id || '');
   const [qty, setQty] = useState('10');
   const [note, setNote] = useState('');
   const [autoUpdatePOStatus, setAutoUpdatePOStatus] = useState(true);
 
   const activePOs = useMemo(
-    () => preorders.filter((p) => ['Menunggu', 'Diproses'].includes(p.status)),
-    [preorders]
+    () => safePreorders.filter((p) => ['Menunggu', 'Diproses'].includes(safeText(p.status, ''))),
+    [safePreorders]
   );
 
   useEffect(() => {
@@ -62,10 +82,10 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
   }, [preselectedPoId, activePOs, onClearPreselectedPo]);
 
   useEffect(() => {
-    if (!products.some((p) => p.id === selectedProductId) && products[0]) {
-      setSelectedProductId(products[0].id);
+    if (!safeProducts.some((p) => p.id === selectedProductId) && safeProducts[0]) {
+      setSelectedProductId(safeProducts[0].id);
     }
-  }, [products, selectedProductId]);
+  }, [safeProducts, selectedProductId]);
 
   useEffect(() => {
     setSelectedPoIds((prev) => {
@@ -80,19 +100,19 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
   );
 
   const multiSummary = useMemo(
-    () => aggregateMultiplePOItems(selectedPOs, productions, products, preorders),
-    [selectedPOs, productions, products, preorders]
+    () => aggregateMultiplePOItems(selectedPOs, safeProductions, safeProducts, safePreorders),
+    [selectedPOs, safeProductions, safeProducts, safePreorders]
   );
 
-  const selectedProduct = products.find((p) => p.id === selectedProductId);
+  const selectedProduct = safeProducts.find((p) => p.id === selectedProductId);
   const numericQty = Math.max(1, Number(qty) || 1);
-  const preview = previewProductionMaterials(selectedProduct, numericQty, ingredients);
+  const preview = previewProductionMaterials(selectedProduct, numericQty, safeIngredients);
 
   // Attribute batch to the selected POs that ordered the current product (or all selected POs if manual)
   const linkedPOIdsForBatch = useMemo(() => {
     if (selectedPOs.length === 0) return [];
     const matching = selectedPOs
-      .filter((po) => po.items.some((it) => it.id === selectedProductId))
+      .filter((po) => sanitizeOrderItems(po.items).some((it) => it.id === selectedProductId))
       .map((po) => po.id);
     return matching.length > 0 ? matching : selectedPoIds;
   }, [selectedPOs, selectedPoIds, selectedProductId]);
@@ -221,14 +241,15 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
               ) : (
                 <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
                   {activePOs.map((po) => {
+                    const poItems = sanitizeOrderItems(po.items);
                     const checked = selectedPoIds.includes(po.id);
                     const { producedByProduct, allDone } = getPOProductionProgress(
                       po,
-                      productions,
-                      preorders
+                      safeProductions,
+                      safePreorders
                     );
-                    const totalPcs = po.items.reduce((s, it) => s + Number(it.qty), 0);
-                    const remainPcs = po.items.reduce(
+                    const totalPcs = poItems.reduce((s, it) => s + Number(it.qty), 0);
+                    const remainPcs = poItems.reduce(
                       (s, it) => s + Math.max(0, Number(it.qty) - (producedByProduct[it.id] || 0)),
                       0
                     );
@@ -246,15 +267,16 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                             type="checkbox"
                             checked={checked}
                             onChange={() => togglePoSelection(po.id)}
-                            aria-label={`Pilih ${po.id} ${po.customer}`}
+                            aria-label={`Pilih ${po.id} ${safeText(po.customer, 'Pelanggan')}`}
                             className="w-4 h-4 rounded text-bakery-600 focus:ring-bakery-500 shrink-0"
                           />
                           <div className="min-w-0">
                             <p className="text-xs font-bold text-stone-900 truncate">
-                              {po.id} · {po.customer}
+                              {po.id} · {safeText(po.customer, 'Pelanggan')}
                             </p>
                             <p className="text-[11px] text-stone-500 truncate">
-                              Ambil: {po.dueDate} · {po.status} · {po.items.length} jenis ({totalPcs} pcs)
+                              Ambil: {safeText(po.dueDate, '-')} · {safeText(po.status, 'Menunggu')} ·{' '}
+                              {poItems.length} jenis ({totalPcs} pcs)
                             </p>
                           </div>
                         </div>
@@ -554,8 +576,13 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                 </p>
               ) : (
                 activePOs.map((po) => {
+                  const poItems = sanitizeOrderItems(po.items);
                   const isPicked = selectedPoIds.includes(po.id);
-                  const { producedByProduct } = getPOProductionProgress(po, productions, preorders);
+                  const { producedByProduct } = getPOProductionProgress(
+                    po,
+                    safeProductions,
+                    safePreorders
+                  );
                   return (
                     <div
                       key={po.id}
@@ -566,10 +593,11 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-stone-900 truncate">
-                            {po.id} — {po.customer}
+                            {po.id} — {safeText(po.customer, 'Pelanggan')}
                           </p>
                           <p className="text-[11px] text-bakery-700 font-medium">
-                            Ambil: {po.dueDate} · <span className="text-stone-500">{po.status}</span>
+                            Ambil: {safeText(po.dueDate, '-')} ·{' '}
+                            <span className="text-stone-500">{safeText(po.status, 'Menunggu')}</span>
                           </p>
                         </div>
                         <button
@@ -585,14 +613,14 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                         </button>
                       </div>
                       <div className="space-y-1">
-                        {po.items.map((it) => {
-                          const prodObj = products.find((p) => p.id === it.id);
+                        {poItems.map((it, itIdx) => {
+                          const prodObj = safeProducts.find((p) => p.id === it.id);
                           const fallback = getProductFallbackImage(it.name, prodObj?.category);
                           const doneQty = producedByProduct[it.id] || 0;
                           const remain = Math.max(0, Number(it.qty) - doneQty);
                           return (
                             <div
-                              key={it.id}
+                              key={`${it.id || 'item'}-${itIdx}`}
                               className="flex items-center justify-between gap-2 text-[11px] bg-stone-50 rounded-lg px-2.5 py-1.5 border border-stone-100"
                             >
                               <div className="flex items-center gap-2 min-w-0">
@@ -692,44 +720,50 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
 
         {/* Mobile Cards */}
         <div className={`${isMobileMode ? 'divide-y divide-stone-100' : 'divide-y divide-stone-100 md:hidden'}`}>
-          {productions.length === 0 ? (
+          {safeProductions.length === 0 ? (
             <p className="py-6 text-center text-xs text-stone-400">
               Belum ada riwayat batch produksi.
             </p>
           ) : (
-            productions.map((b) => (
-              <div key={b.id} className="p-3.5 space-y-1.5 tabular-nums">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="font-bold text-xs text-stone-900 truncate">
-                      {b.productName}
-                      {b.poId ? ` · ${b.poId}` : ''}
-                    </p>
-                    <p className="text-[10px] text-stone-400">
-                      {b.id} · {formatDate(b.date)}
-                    </p>
+            safeProductions.map((b, bIdx) => {
+              const mats = safeParseArray<MaterialUsed>(b.materialsUsed).filter(
+                (m): m is MaterialUsed => Boolean(m && typeof m === 'object')
+              );
+              const poRef = safeText(b.poId, '');
+              return (
+                <div key={`${b.id || 'bch'}-${bIdx}`} className="p-3.5 space-y-1.5 tabular-nums">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-xs text-stone-900 truncate">
+                        {safeText(b.productName, 'Produk')}
+                        {poRef ? ` · ${poRef}` : ''}
+                      </p>
+                      <p className="text-[10px] text-stone-400">
+                        {safeText(b.id, '-')} · {formatDate(b.date)}
+                      </p>
+                    </div>
+                    <span className="font-bold text-xs text-emerald-700 shrink-0">
+                      +{Number(b.qty) || 0} pcs
+                    </span>
                   </div>
-                  <span className="font-bold text-xs text-emerald-700 shrink-0">
-                    +{b.qty} pcs
-                  </span>
+                  <p className="text-[11px] text-stone-600 leading-snug">
+                    {mats
+                      .map((m) => `${safeText(m.name, 'Bahan')} (${Number(m.qty) || 0} ${safeText(m.unit, '')})`)
+                      .join(', ') || '-'}
+                  </p>
+                  <div className="flex items-center justify-between pt-1 text-xs">
+                    <span className="font-bold text-stone-900">HPP: {formatRupiah(b.totalCost)}</span>
+                    <button
+                      type="button"
+                      onClick={() => onRollbackProduction(b.id)}
+                      className="text-[11px] font-semibold text-rose-600 hover:underline"
+                    >
+                      Batalkan
+                    </button>
+                  </div>
                 </div>
-                <p className="text-[11px] text-stone-600 leading-snug">
-                  {(b.materialsUsed || [])
-                    .map((m) => `${m.name} (${m.qty} ${m.unit})`)
-                    .join(', ') || '-'}
-                </p>
-                <div className="flex items-center justify-between pt-1 text-xs">
-                  <span className="font-bold text-stone-900">HPP: {formatRupiah(b.totalCost)}</span>
-                  <button
-                    type="button"
-                    onClick={() => onRollbackProduction(b.id)}
-                    className="text-[11px] font-semibold text-rose-600 hover:underline"
-                  >
-                    Batalkan
-                  </button>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -747,48 +781,54 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100 tabular-nums">
-              {productions.length === 0 ? (
+              {safeProductions.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-xs text-stone-400">
                     Belum ada riwayat batch produksi.
                   </td>
                 </tr>
               ) : (
-                productions.map((b) => (
-                  <tr key={b.id} className="hover:bg-stone-50">
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <p className="font-bold text-xs text-stone-900">{b.id}</p>
-                      <p className="text-[11px] text-stone-400">{formatDate(b.date)}</p>
-                    </td>
-                    <td className="py-3 px-4">
-                      <p className="font-bold text-xs text-stone-900">
-                        {b.productName}
-                        {b.poId ? ` · ${b.poId}` : ''}
-                      </p>
-                      <p className="text-[11px] text-stone-500">{b.note || '-'}</p>
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <span className="font-bold text-xs text-emerald-700">+{b.qty} pcs</span>
-                    </td>
-                    <td className="py-3 px-4 text-[11px] text-stone-600">
-                      {(b.materialsUsed || [])
-                        .map((m) => `${m.name} (${m.qty} ${m.unit})`)
-                        .join(', ') || '-'}
-                    </td>
-                    <td className="py-3 px-4 text-right text-xs font-bold text-stone-900 whitespace-nowrap">
-                      {formatRupiah(b.totalCost)}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onRollbackProduction(b.id)}
-                        className="text-xs font-semibold text-rose-600 hover:underline"
-                      >
-                        Batalkan
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                safeProductions.map((b, bIdx) => {
+                  const mats = safeParseArray<MaterialUsed>(b.materialsUsed).filter(
+                    (m): m is MaterialUsed => Boolean(m && typeof m === 'object')
+                  );
+                  const poRef = safeText(b.poId, '');
+                  return (
+                    <tr key={`${b.id || 'bch'}-${bIdx}`} className="hover:bg-stone-50">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <p className="font-bold text-xs text-stone-900">{safeText(b.id, '-')}</p>
+                        <p className="text-[11px] text-stone-400">{formatDate(b.date)}</p>
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-bold text-xs text-stone-900">
+                          {safeText(b.productName, 'Produk')}
+                          {poRef ? ` · ${poRef}` : ''}
+                        </p>
+                        <p className="text-[11px] text-stone-500">{safeText(b.note, '-') || '-'}</p>
+                      </td>
+                      <td className="py-3 px-4 text-center">
+                        <span className="font-bold text-xs text-emerald-700">+{Number(b.qty) || 0} pcs</span>
+                      </td>
+                      <td className="py-3 px-4 text-[11px] text-stone-600">
+                        {mats
+                          .map((m) => `${safeText(m.name, 'Bahan')} (${Number(m.qty) || 0} ${safeText(m.unit, '')})`)
+                          .join(', ') || '-'}
+                      </td>
+                      <td className="py-3 px-4 text-right text-xs font-bold text-stone-900 whitespace-nowrap">
+                        {formatRupiah(b.totalCost)}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onRollbackProduction(b.id)}
+                          className="text-xs font-semibold text-rose-600 hover:underline"
+                        >
+                          Batalkan
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

@@ -18,6 +18,7 @@ import {
   computeProfitLossMetrics,
   createBackupBundle,
   executeProductionBatch,
+  getPOProductionProgress,
   isDividendCategory,
   normalizePOPayments,
   parseBackupPayload,
@@ -26,6 +27,7 @@ import {
   rollbackProductionBatch,
   safeParseArray,
   sanitizePreOrderRecord,
+  sanitizeProductionBatchRecord,
   updateExistingPO,
 } from './erpLogic';
 import { formatDate } from './format';
@@ -622,6 +624,56 @@ test('createBackupBundle and parseBackupPayload export, validate, and sanitize r
   assert.equal(cleaned.state.preorders[0].shippingFee, 10000);
 });
 
+test('parsePOIds, getPOProductionProgress, aggregateMultiplePOItems, and applyPOStatusChange survive malformed legacy data', () => {
+  assert.deepEqual(parsePOIds(202601 as unknown as string), ['202601']);
+  assert.deepEqual(parsePOIds({} as unknown as string), []);
+  assert.deepEqual(parsePOIds(['PO-1', 22] as unknown as string), ['PO-1', '22']);
 
+  const dirtyBatch = sanitizeProductionBatchRecord({
+    id: 101 as unknown as string,
+    date: {} as unknown as string,
+    productId: 'PRD-01',
+    productName: null as unknown as string,
+    poId: 202601 as unknown as string,
+    qty: 4,
+    totalCost: 10000,
+    note: {} as unknown as string,
+    materialsUsed: null as unknown as AppState['productions'][number]['materialsUsed'],
+  });
+  assert.ok(dirtyBatch);
+  assert.equal(dirtyBatch?.poId, '202601');
+  assert.deepEqual(dirtyBatch?.materialsUsed, []);
 
+  const state = createFixtureState();
+  const dirtyPO: PreOrder = {
+    ...state.preorders[0],
+    id: '202601',
+    items: [
+      null as unknown as PreOrder['items'][number],
+      { id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 4 },
+    ],
+    stockDeductedItems: 'corrupt' as unknown as Record<string, number>,
+  };
 
+  const progress = getPOProductionProgress(dirtyPO, [dirtyBatch!], [dirtyPO]);
+  assert.equal(progress.producedByProduct['PRD-01'], 4);
+  assert.equal(progress.allDone, true);
+
+  const agg = aggregateMultiplePOItems([dirtyPO], [dirtyBatch!], state.products, [dirtyPO]);
+  assert.equal(agg.totalOrderedPcs, 4);
+  assert.equal(agg.totalProducedPcs, 4);
+  assert.equal(agg.totalRemainPcs, 0);
+
+  const dirtyState: AppState = {
+    ...state,
+    preorders: [dirtyPO],
+    productions: [dirtyBatch!],
+  };
+  const finished = applyPOStatusChange(dirtyState, '202601', 'Selesai');
+  assert.equal(finished.stockAction, 'deducted');
+  assert.equal(finished.nextState.products[0].stock, 6);
+
+  const reverted = applyPOStatusChange(finished.nextState, '202601', 'Menunggu');
+  assert.equal(reverted.stockAction, 'restored');
+  assert.equal(reverted.nextState.products[0].stock, 10);
+});

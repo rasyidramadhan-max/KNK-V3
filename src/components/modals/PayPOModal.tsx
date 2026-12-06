@@ -56,7 +56,7 @@ export const PayPOModal: React.FC<PayPOModalProps> = ({ po, onClose, onSubmit })
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="p-3 bg-stone-50 rounded-xl text-xs space-y-1">
             <p className="font-bold text-stone-900">
-              {po.id} — {po.customer}
+              {String(po.id || '-')} — {typeof po.customer === 'string' ? po.customer : 'Pelanggan'}
             </p>
             <p className="text-rose-700 font-semibold tabular-nums">
               Sisa Tagihan: {formatRupiah(remaining)}
