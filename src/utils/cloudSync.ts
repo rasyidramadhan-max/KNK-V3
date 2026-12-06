@@ -1,0 +1,173 @@
+import type { AppState } from '../types/erp';
+import { sanitizeAppState } from './erpLogic';
+
+export function isValidGasUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function extractGasUrlFromSearch(search: string): string | null {
+  if (!search) return null;
+  try {
+    const params = new URLSearchParams(search);
+    const candidate = params.get('gas') || params.get('appsScriptUrl') || '';
+    return isValidGasUrl(candidate) ? candidate.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildCloudShareLink(currentHref: string, gasUrl: string): string {
+  const cleanGas = gasUrl.trim();
+  if (!isValidGasUrl(cleanGas)) return '';
+  try {
+    const url = new URL(currentHref);
+    url.searchParams.set('gas', cleanGas);
+    return url.toString();
+  } catch {
+    return `?gas=${encodeURIComponent(cleanGas)}`;
+  }
+}
+
+export function mergeCloudPayloadIntoState(
+  rawData: unknown,
+  currentState: AppState,
+  defaults: AppState
+): { state: AppState; isSheetEmpty: boolean } {
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
+    return { state: currentState, isSheetEmpty: true };
+  }
+  const data = rawData as Partial<AppState>;
+  const hasBrand = Boolean(data.brand && typeof data.brand === 'object' && data.brand.name);
+  const hasProducts = Array.isArray(data.products) && data.products.length > 0;
+  const hasIngredients = Array.isArray(data.ingredients) && data.ingredients.length > 0;
+  const hasPreorders = Array.isArray(data.preorders) && data.preorders.length > 0;
+  const hasSales = Array.isArray(data.sales) && data.sales.length > 0;
+  const hasCashflow = Array.isArray(data.cashflow) && data.cashflow.length > 0;
+  const hasAssets = Array.isArray(data.assets) && data.assets.length > 0;
+
+  const isSheetEmpty =
+    !hasBrand &&
+    !hasProducts &&
+    !hasIngredients &&
+    !hasPreorders &&
+    !hasSales &&
+    !hasCashflow &&
+    !hasAssets;
+
+  if (isSheetEmpty) {
+    return { state: currentState, isSheetEmpty: true };
+  }
+
+  const fallbackWithCurrent: AppState = {
+    ...defaults,
+    brand: currentState.brand,
+    products: hasProducts ? defaults.products : currentState.products,
+    ingredients: hasIngredients ? defaults.ingredients : currentState.ingredients,
+    assets: hasAssets ? defaults.assets : currentState.assets,
+  };
+
+  const mergedCandidate: Partial<AppState> = {
+    brand: hasBrand ? data.brand : currentState.brand,
+    products: hasProducts ? data.products : currentState.products,
+    ingredients: hasIngredients ? data.ingredients : currentState.ingredients,
+    purchases: Array.isArray(data.purchases) ? data.purchases : [],
+    productions: Array.isArray(data.productions) ? data.productions : [],
+    preorders: Array.isArray(data.preorders) ? data.preorders : [],
+    sales: Array.isArray(data.sales) ? data.sales : [],
+    cashflow: Array.isArray(data.cashflow) ? data.cashflow : [],
+    assets: hasAssets ? data.assets : currentState.assets,
+  };
+
+  return {
+    state: sanitizeAppState(mergedCandidate, fallbackWithCurrent),
+    isSheetEmpty: false,
+  };
+}
+
+export async function pullFromGoogleSheets(
+  gasUrl: string,
+  currentState: AppState,
+  defaults: AppState
+): Promise<{ ok: true; state: AppState; isSheetEmpty: boolean } | { ok: false; error: string }> {
+  if (!isValidGasUrl(gasUrl)) {
+    return { ok: false, error: 'URL Apps Script tidak valid (harus diawali https://).' };
+  }
+  try {
+    const url = new URL(gasUrl.trim());
+    url.searchParams.set('_t', String(Date.now()));
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+    });
+    if (!response.ok) {
+      return { ok: false, error: `Server Google Apps Script merespons HTTP ${response.status}.` };
+    }
+    const json = (await response.json()) as {
+      status?: string;
+      data?: unknown;
+      message?: string;
+    };
+    if (json.status !== 'success') {
+      return {
+        ok: false,
+        error: json.message || 'Gagal mengambil data dari Google Sheets.',
+      };
+    }
+    const merged = mergeCloudPayloadIntoState(json.data, currentState, defaults);
+    return { ok: true, state: merged.state, isSheetEmpty: merged.isSheetEmpty };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Gagal terhubung ke Google Apps Script.';
+    return { ok: false, error: msg };
+  }
+}
+
+export async function pushToGoogleSheets(
+  gasUrl: string,
+  state: AppState
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  if (!isValidGasUrl(gasUrl)) {
+    return { ok: false, error: 'URL Apps Script belum diisi atau tidak valid.' };
+  }
+  try {
+    // Use text/plain to keep CORS simple request (Google Apps Script does not handle OPTIONS preflight)
+    const response = await fetch(gasUrl.trim(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify({
+        action: 'syncAll',
+        payload: state,
+      }),
+      redirect: 'follow',
+    });
+    if (!response.ok) {
+      return { ok: false, error: `Gagal mengirim data (HTTP ${response.status}).` };
+    }
+    const json = (await response.json()) as {
+      status?: string;
+      message?: string;
+    };
+    if (json.status !== 'success') {
+      return {
+        ok: false,
+        error: json.message || 'Google Apps Script menolak sinkronisasi.',
+      };
+    }
+    return {
+      ok: true,
+      message: json.message || 'Data tersimpan ke Google Sheets!',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Koneksi ke Google Sheets gagal.';
+    return { ok: false, error: msg };
+  }
+}

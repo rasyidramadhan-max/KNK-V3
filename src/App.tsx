@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
 import { ToastContainer } from './components/common/ToastContainer';
@@ -16,6 +16,7 @@ import { PreOrderModal, type PreOrderFormPayload } from './components/modals/Pre
 import { ProductModal } from './components/modals/ProductModal';
 import { PurchaseNotaModal } from './components/modals/PurchaseNotaModal';
 import { ReceiptModal } from './components/modals/ReceiptModal';
+import { AppsScriptView } from './components/views/AppsScriptView';
 import { AssetsView } from './components/views/AssetsView';
 import { CashflowView } from './components/views/CashflowView';
 import { DashboardView } from './components/views/DashboardView';
@@ -34,6 +35,7 @@ import type {
   BOMItem,
   BrandConfig,
   CashflowType,
+  CloudSyncStatus,
   Ingredient,
   OrderLineItem,
   POStatus,
@@ -47,6 +49,12 @@ import type {
   ToastMessage,
   ViewMode,
 } from './types/erp';
+import {
+  extractGasUrlFromSearch,
+  isValidGasUrl,
+  pullFromGoogleSheets,
+  pushToGoogleSheets,
+} from './utils/cloudSync';
 import {
   applyPOPayment,
   applyPOStatusChange,
@@ -72,9 +80,37 @@ import {
 import { downloadCSV, getProductFallbackImage } from './utils/format';
 
 const STORAGE_KEY = 'bakeflow_erp_v4_data';
+const GAS_URL_KEY = 'bakeflow_gas_url';
+const GAS_AUTOSYNC_KEY = 'bakeflow_gas_autosync';
 const VIEW_MODE_KEY = 'bakeflow_erp_view_mode';
 const RECEIPT_FORMAT_KEY = 'bakeflow_print_format';
 const RECEIPT_TEMPLATE_KEY = 'bakeflow_receipt_template';
+
+function loadInitialGasUrl(): string {
+  try {
+    if (typeof window !== 'undefined') {
+      const fromQuery = extractGasUrlFromSearch(window.location.search);
+      if (fromQuery) {
+        localStorage.setItem(GAS_URL_KEY, fromQuery);
+        return fromQuery;
+      }
+    }
+    const saved = localStorage.getItem(GAS_URL_KEY);
+    if (isValidGasUrl(saved)) return saved.trim();
+  } catch {
+    // ignore storage access issues
+  }
+  const envUrl = import.meta.env.VITE_GAS_URL;
+  return isValidGasUrl(envUrl) ? envUrl.trim() : '';
+}
+
+function loadInitialAutoSync(): boolean {
+  try {
+    return localStorage.getItem(GAS_AUTOSYNC_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
 
 function sanitizeImage(url: string | undefined, fallback: string): string {
   if (!url || url.trim() === '' || url.includes('placehold.co')) {
@@ -243,6 +279,24 @@ export default function App() {
   const [cart, setCart] = useState<OrderLineItem[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  // Google Sheets (Apps Script) cloud sync state
+  const [gasUrl, setGasUrl] = useState<string>(loadInitialGasUrl);
+  const [autoSync, setAutoSync] = useState<boolean>(loadInitialAutoSync);
+  const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+
+  const stateRef = useRef<AppState>(state);
+  const gasUrlRef = useRef<string>(gasUrl);
+  const autoSyncRef = useRef<boolean>(autoSync);
+  const syncTimerRef = useRef<number | null>(null);
+  const pushSeqRef = useRef(0);
+  const hasBootPulledRef = useRef(false);
+
+  stateRef.current = state;
+  gasUrlRef.current = gasUrl;
+  autoSyncRef.current = autoSync;
+
   // Modals state
   const [isBrandModalOpen, setBrandModalOpen] = useState(false);
   const [isProductModalOpen, setProductModalOpen] = useState(false);
@@ -287,14 +341,185 @@ export default function App() {
     window.scrollTo({ top: 0 });
   }, [activeTab]);
 
+  useEffect(() => {
+    return () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+    };
+  }, []);
+
+  const runPushToCloud = useCallback(
+    async (
+      overrideUrl?: string,
+      stateOverride?: AppState,
+      options?: { silentSuccess?: boolean }
+    ) => {
+      const targetUrl = (overrideUrl ?? gasUrlRef.current).trim();
+      if (!isValidGasUrl(targetUrl)) {
+        if (!options?.silentSuccess) {
+          notify('URL Apps Script belum diisi atau tidak valid.', 'error');
+        }
+        return false;
+      }
+
+      const seq = ++pushSeqRef.current;
+      setSyncStatus('syncing');
+      setLastSyncError(null);
+
+      const res = await pushToGoogleSheets(targetUrl, stateOverride ?? stateRef.current);
+      if (seq !== pushSeqRef.current) {
+        return res.ok;
+      }
+
+      if (!res.ok) {
+        setSyncStatus('error');
+        setLastSyncError(res.error);
+        notify(`Gagal kirim ke Google Sheets: ${res.error}`, 'error');
+        return false;
+      }
+
+      setSyncStatus('synced');
+      setLastSyncAt(new Date().toISOString());
+      setLastSyncError(null);
+      if (!options?.silentSuccess) {
+        notify(res.message, 'success');
+      }
+      return true;
+    },
+    [notify]
+  );
+
   const commitState = useCallback(
-    (nextState: AppState, _unusedSyncFlag = false) => {
+    (nextState: AppState, syncToCloud = false) => {
+      stateRef.current = nextState;
       setState(nextState);
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
       } catch {
         notify('Gagal menyimpan data lokal (penyimpanan penuh).', 'error');
       }
+
+      if (syncToCloud && autoSyncRef.current && isValidGasUrl(gasUrlRef.current)) {
+        if (syncTimerRef.current !== null) {
+          window.clearTimeout(syncTimerRef.current);
+        }
+        setSyncStatus('syncing');
+        syncTimerRef.current = window.setTimeout(() => {
+          syncTimerRef.current = null;
+          void runPushToCloud(gasUrlRef.current, stateRef.current, { silentSuccess: true });
+        }, 450);
+      }
+    },
+    [notify, runPushToCloud]
+  );
+
+  const handlePullFromCloud = useCallback(
+    async (overrideUrl?: string, options?: { silentSuccess?: boolean }) => {
+      const targetUrl = (overrideUrl ?? gasUrlRef.current).trim();
+      if (!isValidGasUrl(targetUrl)) {
+        if (!options?.silentSuccess) {
+          notify('URL Apps Script belum diisi atau tidak valid.', 'error');
+        }
+        return false;
+      }
+
+      setSyncStatus('syncing');
+      setLastSyncError(null);
+
+      const res = await pullFromGoogleSheets(targetUrl, stateRef.current, getDefaultState());
+      if (!res.ok) {
+        setSyncStatus('error');
+        setLastSyncError(res.error);
+        if (!options?.silentSuccess) {
+          notify(`Gagal tarik Google Sheets: ${res.error}`, 'error');
+        }
+        return false;
+      }
+
+      setSyncStatus('synced');
+      setLastSyncAt(new Date().toISOString());
+      setLastSyncError(null);
+
+      if (res.isSheetEmpty) {
+        if (!options?.silentSuccess) {
+          notify(
+            'Google Sheets terhubung (masih kosong). Klik "Simpan & Kirim ke GSheet" untuk mengisi data awal.',
+            'info'
+          );
+        }
+        return true;
+      }
+
+      commitState(res.state, false);
+      if (!options?.silentSuccess) {
+        notify('Data berhasil ditarik dari Google Sheets!', 'success');
+      }
+      return true;
+    },
+    [commitState, notify]
+  );
+
+  // Auto-pull latest data from Google Sheets on initial app mount if configured
+  useEffect(() => {
+    if (hasBootPulledRef.current) return;
+    hasBootPulledRef.current = true;
+    if (isValidGasUrl(gasUrl) && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+      void handlePullFromCloud(gasUrl, { silentSuccess: true });
+    }
+  }, [gasUrl, handlePullFromCloud]);
+
+  const handleSaveGasUrl = useCallback(
+    (url: string) => {
+      const clean = url.trim();
+      if (!isValidGasUrl(clean)) {
+        notify('URL Apps Script tidak valid (harus diawali https://).', 'error');
+        return;
+      }
+      gasUrlRef.current = clean;
+      setGasUrl(clean);
+      try {
+        localStorage.setItem(GAS_URL_KEY, clean);
+      } catch {
+        // ignore storage errors
+      }
+      void handlePullFromCloud(clean);
+    },
+    [handlePullFromCloud, notify]
+  );
+
+  const handleClearGasUrl = useCallback(() => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    gasUrlRef.current = '';
+    setGasUrl('');
+    setSyncStatus('idle');
+    setLastSyncError(null);
+    try {
+      localStorage.removeItem(GAS_URL_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    notify('Koneksi Google Sheets diputuskan. Mode penyimpanan lokal aktif.', 'info');
+  }, [notify]);
+
+  const handleToggleAutoSync = useCallback(
+    (enabled: boolean) => {
+      autoSyncRef.current = enabled;
+      setAutoSync(enabled);
+      try {
+        localStorage.setItem(GAS_AUTOSYNC_KEY, String(enabled));
+      } catch {
+        // ignore storage errors
+      }
+      notify(
+        enabled
+          ? 'Sinkronisasi otomatis ke Google Sheets diaktifkan.'
+          : 'Sinkronisasi otomatis dimatikan (gunakan tombol Kirim/Tarik manual).',
+        'info'
+      );
     },
     [notify]
   );
@@ -344,7 +569,7 @@ export default function App() {
           title: 'Pulihkan Data dari File Backup?',
           message: `File berisi ${res.counts.products} produk, ${res.counts.preorders} Pre-Order, ${res.counts.sales} transaksi kasir, dan ${res.counts.cashflow} mutasi kas. Data saat ini akan diganti dengan isi file ini.`,
           onConfirm: () => {
-            commitState(res.state);
+            commitState(res.state, true);
             try {
               if (res.receiptTemplate) {
                 localStorage.setItem(
@@ -821,6 +1046,10 @@ export default function App() {
           unpaidCount={unpaidPOCount}
           onOpenBrandModal={() => setBrandModalOpen(true)}
           onExportBackup={handleExportBackup}
+          isCloudConnected={isValidGasUrl(gasUrl)}
+          syncStatus={syncStatus}
+          onPullCloud={() => void handlePullFromCloud()}
+          onPushCloud={() => void runPushToCloud()}
           isMobileMode={isMobileMode}
         />
 
@@ -1029,6 +1258,23 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'appscript' && (
+              <AppsScriptView
+                gasUrl={gasUrl}
+                autoSync={autoSync}
+                syncStatus={syncStatus}
+                lastSyncAt={lastSyncAt}
+                lastSyncError={lastSyncError}
+                isMobileMode={isMobileMode}
+                onSaveGasUrl={handleSaveGasUrl}
+                onClearGasUrl={handleClearGasUrl}
+                onToggleAutoSync={handleToggleAutoSync}
+                onPullFromCloud={(url) => void handlePullFromCloud(url)}
+                onPushToCloud={(url) => void runPushToCloud(url)}
+                onNotify={notify}
+              />
+            )}
+
             {activeTab === 'backup' && (
               <DataBackupView
                 state={state}
@@ -1043,7 +1289,7 @@ export default function App() {
                       'Seluruh data lokal akan dikembalikan ke data contoh awal bakery.',
                     onConfirm: () => {
                       const def = getDefaultState();
-                      commitState(def);
+                      commitState(def, false);
                       setCart([]);
                       setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
                       notify('Data demo berhasil direset.', 'info');
@@ -1061,6 +1307,8 @@ export default function App() {
           unpaidCount={unpaidPOCount}
           onSelectTab={setActiveTab}
           onOpenBrandModal={() => setBrandModalOpen(true)}
+          isCloudConnected={isValidGasUrl(gasUrl)}
+          syncStatus={syncStatus}
           isMobileMode={isMobileMode}
         />
       </div>

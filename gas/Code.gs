@@ -16,7 +16,7 @@ function initSheets() {
   getOrCreateSheet(ss, "BahanBaku", ["ID", "Nama", "Satuan", "Stok", "StokMin", "HargaSatuan"]);
   getOrCreateSheet(ss, "NotaPembelian", ["NoNota", "Tanggal", "Supplier", "Ongkir", "TotalNota", "DetailItem"]);
   getOrCreateSheet(ss, "Produksi", ["IDBatch", "Tanggal", "IDProduk", "NamaProduk", "Qty", "TotalHPP", "IDPO", "Catatan", "BahanTerpakai"]);
-  getOrCreateSheet(ss, "PreOrder", ["IDPO", "TanggalOrder", "TanggalAmbil", "Pelanggan", "NoHP", "Status", "Subtotal", "Diskon", "Total", "Terbayar", "Catatan", "DetailItem", "RiwayatBayar", "Ongkir"]);
+  getOrCreateSheet(ss, "PreOrder", ["IDPO", "TanggalOrder", "TanggalAmbil", "Pelanggan", "NoHP", "Status", "Subtotal", "Diskon", "Total", "Terbayar", "Catatan", "DetailItem", "RiwayatBayar", "Ongkir", "StokTerpotong"]);
   getOrCreateSheet(ss, "TransaksiPOS", ["NoStruk", "Tanggal", "Pelanggan", "Metode", "Subtotal", "Diskon", "Total", "DetailItem", "Ongkir"]);
   getOrCreateSheet(ss, "ArusKas", ["ID", "Tanggal", "Jenis", "Kategori", "Keterangan", "Nominal"]);
   getOrCreateSheet(ss, "Aset", ["ID", "Nama", "Kategori", "Qty", "HargaSatuan", "TanggalBeli", "Kondisi", "Lokasi"]);
@@ -26,6 +26,22 @@ function initSheets() {
 function safeCell(val) {
   var s = val == null ? "" : String(val);
   return s.length > 49000 ? "" : s;
+}
+
+function asText(val, fallback) {
+  if (val === null || val === undefined) return fallback || "";
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return val.toISOString();
+  }
+  return String(val);
+}
+
+function asDateOnly(val, fallback) {
+  if (val === null || val === undefined || val === "") return fallback || "";
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    return Utilities.formatDate(val, Session.getScriptTimeZone() || "Asia/Jakarta", "yyyy-MM-dd");
+  }
+  return String(val);
 }
 
 function parseJsonArray(raw) {
@@ -39,6 +55,27 @@ function parseJsonArray(raw) {
   }
 }
 
+function parseStockState(raw, status) {
+  try {
+    if (raw !== undefined && raw !== null && raw !== "") {
+      var parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (parsed && typeof parsed === "object") {
+        return {
+          stockDeducted: Boolean(parsed.deducted),
+          stockDeductedItems:
+            parsed.items && typeof parsed.items === "object" && !Array.isArray(parsed.items)
+              ? parsed.items
+              : undefined,
+        };
+      }
+    }
+  } catch (e) {}
+  return {
+    stockDeducted: status === "Selesai",
+    stockDeductedItems: undefined,
+  };
+}
+
 function readTable(sheet, mapper) {
   var rows = sheet.getDataRange().getValues();
   if (rows.length <= 1) return [];
@@ -48,6 +85,7 @@ function readTable(sheet, mapper) {
 function overwriteSheet(sheet, headers, rows) {
   sheet.clearContents();
   sheet.appendRow(headers);
+  sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold");
   if (rows.length > 0) {
     sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
   }
@@ -61,41 +99,124 @@ function doGet(e) {
   try {
     var ss = initSheets();
     var profilRows = readTable(ss.getSheetByName("Profil"), function(r) {
-      return { name: String(r[0] || ""), subtitle: String(r[1] || ""), address: String(r[2] || ""), logo: String(r[3] || "") };
+      return {
+        name: asText(r[0], ""),
+        subtitle: asText(r[1], ""),
+        address: asText(r[2], ""),
+        logo: asText(r[3], "")
+      };
     });
     var data = {
       brand: profilRows.length > 0 ? profilRows[0] : null,
       products: readTable(ss.getSheetByName("Produk"), function(r) {
-        return { id: String(r[0]), image: r[1], name: r[2], category: r[3], cost: Number(r[4]), price: Number(r[5]), stock: Number(r[6]), bom: parseJsonArray(r[7]) };
+        return {
+          id: asText(r[0], ""),
+          image: asText(r[1], ""),
+          name: asText(r[2], "Produk"),
+          category: asText(r[3], "Roti"),
+          cost: Number(r[4]) || 0,
+          price: Number(r[5]) || 0,
+          stock: Number(r[6]) || 0,
+          bom: parseJsonArray(r[7])
+        };
       }),
       ingredients: readTable(ss.getSheetByName("BahanBaku"), function(r) {
-        return { id: String(r[0]), name: r[1], unit: r[2], stock: Number(r[3]), minStock: Number(r[4]), costPerUnit: Number(r[5]) };
+        return {
+          id: asText(r[0], ""),
+          name: asText(r[1], "Bahan"),
+          unit: asText(r[2], "gr"),
+          stock: Number(r[3]) || 0,
+          minStock: Number(r[4]) || 0,
+          costPerUnit: Number(r[5]) || 0
+        };
       }),
       purchases: readTable(ss.getSheetByName("NotaPembelian"), function(r) {
-        return { id: String(r[0]), date: r[1], supplier: r[2], extraFee: Number(r[3]), total: Number(r[4]), items: parseJsonArray(r[5]) };
+        return {
+          id: asText(r[0], ""),
+          date: asDateOnly(r[1], ""),
+          supplier: asText(r[2], ""),
+          extraFee: Number(r[3]) || 0,
+          total: Number(r[4]) || 0,
+          items: parseJsonArray(r[5])
+        };
       }),
       productions: readTable(ss.getSheetByName("Produksi"), function(r) {
-        return { id: String(r[0]), date: r[1], productId: String(r[2]), productName: r[3], qty: Number(r[4]), totalCost: Number(r[5]), poId: String(r[6] || ""), note: r[7], materialsUsed: parseJsonArray(r[8]) };
+        return {
+          id: asText(r[0], ""),
+          date: asText(r[1], ""),
+          productId: asText(r[2], ""),
+          productName: asText(r[3], ""),
+          qty: Number(r[4]) || 0,
+          totalCost: Number(r[5]) || 0,
+          poId: asText(r[6], ""),
+          note: asText(r[7], ""),
+          materialsUsed: parseJsonArray(r[8])
+        };
       }),
       preorders: readTable(ss.getSheetByName("PreOrder"), function(r) {
-        var sub = Number(r[6]);
-        var disc = Number(r[7]);
-        var tot = Number(r[8]);
-        var ong = r.length > 13 && r[13] !== "" && r[13] !== null ? Number(r[13]) : Math.max(0, tot - Math.max(0, sub - disc));
-        return { id: String(r[0]), orderDate: r[1], dueDate: r[2], customer: r[3], phone: String(r[4]), status: r[5], subtotal: sub, discount: disc, shippingFee: ong, total: tot, paidAmount: Number(r[9]), note: r[10], items: parseJsonArray(r[11]), payments: parseJsonArray(r[12]) };
+        var sub = Number(r[6]) || 0;
+        var disc = Number(r[7]) || 0;
+        var tot = Number(r[8]) || 0;
+        var ong = r.length > 13 && r[13] !== "" && r[13] !== null ? Number(r[13]) || 0 : Math.max(0, tot - Math.max(0, sub - disc));
+        var st = asText(r[5], "Menunggu") || "Menunggu";
+        var stockInfo = parseStockState(r.length > 14 ? r[14] : "", st);
+        return {
+          id: asText(r[0], ""),
+          orderDate: asText(r[1], ""),
+          dueDate: asDateOnly(r[2], "-"),
+          customer: asText(r[3], "Pelanggan"),
+          phone: asText(r[4], ""),
+          status: st,
+          subtotal: sub,
+          discount: disc,
+          shippingFee: ong,
+          total: tot,
+          paidAmount: Number(r[9]) || 0,
+          note: asText(r[10], ""),
+          items: parseJsonArray(r[11]),
+          payments: parseJsonArray(r[12]),
+          stockDeducted: stockInfo.stockDeducted,
+          stockDeductedItems: stockInfo.stockDeductedItems
+        };
       }),
       sales: readTable(ss.getSheetByName("TransaksiPOS"), function(r) {
-        var sub = Number(r[4]);
-        var disc = Number(r[5]);
-        var tot = Number(r[6]);
-        var ong = r.length > 8 && r[8] !== "" && r[8] !== null ? Number(r[8]) : Math.max(0, tot - Math.max(0, sub - disc));
-        return { id: String(r[0]), date: r[1], customer: r[2], payment: r[3], subtotal: sub, discount: disc, shippingFee: ong, total: tot, items: parseJsonArray(r[7]) };
+        var sub = Number(r[4]) || 0;
+        var disc = Number(r[5]) || 0;
+        var tot = Number(r[6]) || 0;
+        var ong = r.length > 8 && r[8] !== "" && r[8] !== null ? Number(r[8]) || 0 : Math.max(0, tot - Math.max(0, sub - disc));
+        return {
+          id: asText(r[0], ""),
+          date: asText(r[1], ""),
+          customer: asText(r[2], "Pelanggan Umum"),
+          payment: asText(r[3], "Tunai"),
+          subtotal: sub,
+          discount: disc,
+          shippingFee: ong,
+          total: tot,
+          items: parseJsonArray(r[7])
+        };
       }),
       cashflow: readTable(ss.getSheetByName("ArusKas"), function(r) {
-        return { id: String(r[0]), date: r[1], type: r[2], category: r[3], note: r[4], amount: Number(r[5]) };
+        return {
+          id: asText(r[0], ""),
+          date: asText(r[1], ""),
+          type: r[2] === "keluar" ? "keluar" : "masuk",
+          category: asText(r[3], "Lainnya"),
+          note: asText(r[4], ""),
+          amount: Number(r[5]) || 0
+        };
       }),
       assets: readTable(ss.getSheetByName("Aset"), function(r) {
-        return { id: String(r[0]), name: r[1], category: r[2], qty: Number(r[3]), price: Number(r[4]), purchaseDate: r[5], condition: r[6], location: r[7] };
+        return {
+          id: asText(r[0], ""),
+          name: asText(r[1], "Aset"),
+          category: asText(r[2], "Lainnya"),
+          qty: Number(r[3]) || 0,
+          price: Number(r[4]) || 0,
+          purchaseDate: asDateOnly(r[5], ""),
+          condition: asText(r[6], "Baik"),
+          location: asText(r[7], "")
+        };
       })
     };
     return jsonResponse({ status: "success", data: data });
@@ -127,8 +248,14 @@ function doPost(e) {
       overwriteSheet(ss.getSheetByName("Produksi"), ["IDBatch", "Tanggal", "IDProduk", "NamaProduk", "Qty", "TotalHPP", "IDPO", "Catatan", "BahanTerpakai"],
         (p.productions || []).map(function(x) { return [x.id, x.date, x.productId, x.productName, x.qty, x.totalCost, x.poId || "", x.note, JSON.stringify(x.materialsUsed || [])]; })
       );
-      overwriteSheet(ss.getSheetByName("PreOrder"), ["IDPO", "TanggalOrder", "TanggalAmbil", "Pelanggan", "NoHP", "Status", "Subtotal", "Diskon", "Total", "Terbayar", "Catatan", "DetailItem", "RiwayatBayar", "Ongkir"],
-        (p.preorders || []).map(function(x) { return [x.id, x.orderDate, x.dueDate, x.customer, x.phone, x.status, x.subtotal, x.discount, x.total, x.paidAmount, x.note, JSON.stringify(x.items || []), JSON.stringify(x.payments || []), x.shippingFee || 0]; })
+      overwriteSheet(ss.getSheetByName("PreOrder"), ["IDPO", "TanggalOrder", "TanggalAmbil", "Pelanggan", "NoHP", "Status", "Subtotal", "Diskon", "Total", "Terbayar", "Catatan", "DetailItem", "RiwayatBayar", "Ongkir", "StokTerpotong"],
+        (p.preorders || []).map(function(x) {
+          var stockStateJson = JSON.stringify({
+            deducted: Boolean(x.stockDeducted || x.status === "Selesai"),
+            items: x.stockDeductedItems || null
+          });
+          return [x.id, x.orderDate, x.dueDate, x.customer, x.phone, x.status, x.subtotal, x.discount, x.total, x.paidAmount, x.note, JSON.stringify(x.items || []), JSON.stringify(x.payments || []), x.shippingFee || 0, stockStateJson];
+        })
       );
       overwriteSheet(ss.getSheetByName("TransaksiPOS"), ["NoStruk", "Tanggal", "Pelanggan", "Metode", "Subtotal", "Diskon", "Total", "DetailItem", "Ongkir"],
         (p.sales || []).map(function(x) { return [x.id, x.date, x.customer, x.payment, x.subtotal, x.discount, x.total, JSON.stringify(x.items || []), x.shippingFee || 0]; })

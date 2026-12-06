@@ -41,6 +41,10 @@ export const PAGE_META: Record<TabId, { title: string; subtitle: string }> = {
     title: 'Aset & Inventaris',
     subtitle: 'Daftar peralatan oven, mixer, showcase, dan kondisi aset',
   },
+  appscript: {
+    title: 'Google Sheets (Cloud)',
+    subtitle: 'Simpan & sinkronkan data ERP di Google Spreadsheet via Apps Script',
+  },
   backup: {
     title: 'Backup & Data',
     subtitle: 'Unduh cadangan JSON, pulihkan data antar perangkat, dan reset demo',

@@ -40,6 +40,8 @@ jobs:
           npm test
 
       - name: Build production bundle
+        env:
+          VITE_GAS_URL: ${{ vars.VITE_GAS_URL }}
         run: npm run build
 
       - name: Setup Pages

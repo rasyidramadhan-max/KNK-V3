@@ -2,19 +2,20 @@ import React from 'react';
 import {
   Building2,
   CalendarDays,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
   CreditCard,
   Database,
-  Download,
   Flame,
   LayoutGrid,
   Package,
   Pencil,
   ReceiptText,
   ShoppingCart,
-  Upload,
   Wallet,
 } from 'lucide-react';
-import type { BrandConfig, TabId } from '../../types/erp';
+import type { BrandConfig, CloudSyncStatus, TabId } from '../../types/erp';
 import { getBrandFallbackLogo } from '../../utils/format';
 
 interface SidebarProps {
@@ -24,6 +25,10 @@ interface SidebarProps {
   unpaidCount: number;
   onOpenBrandModal: () => void;
   onExportBackup: () => void;
+  isCloudConnected: boolean;
+  syncStatus: CloudSyncStatus;
+  onPullCloud: () => void;
+  onPushCloud: () => void;
   isMobileMode: boolean;
 }
 
@@ -46,6 +51,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   unpaidCount,
   onOpenBrandModal,
   onExportBackup,
+  isCloudConnected,
+  syncStatus,
+  onPullCloud,
+  onPushCloud,
   isMobileMode,
 }) => {
   if (isMobileMode) return null;
@@ -121,7 +130,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
           );
         })}
 
-        <div className="pt-3 mt-3 border-t border-stone-800">
+        <div className="pt-3 mt-3 border-t border-stone-800 space-y-1">
+          <button
+            type="button"
+            onClick={() => onSelectTab('appscript')}
+            aria-current={activeTab === 'appscript' ? 'page' : undefined}
+            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+              activeTab === 'appscript'
+                ? 'bg-bakery-600 text-white shadow-sm'
+                : 'text-stone-300 hover:bg-stone-800 hover:text-white'
+            }`}
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <Cloud className="w-4 h-4 shrink-0" />
+              <span className="truncate">Google Sheets</span>
+            </span>
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                syncStatus === 'syncing'
+                  ? 'bg-amber-400 animate-pulse'
+                  : syncStatus === 'error'
+                  ? 'bg-rose-400'
+                  : isCloudConnected
+                  ? 'bg-emerald-400'
+                  : 'bg-stone-600'
+              }`}
+            />
+          </button>
+
           <button
             type="button"
             onClick={() => onSelectTab('backup')}
@@ -138,30 +174,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </nav>
 
-      {/* Local Storage & Backup Footer */}
+      {/* Google Sheets & Local Storage Footer */}
       <div className="p-4 border-t border-stone-800 bg-stone-950/50 space-y-2.5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-stone-400">Penyimpanan</span>
-          <span className="font-semibold text-emerald-400">Lokal (Offline)</span>
+        <div className="flex items-center justify-between text-xs gap-2">
+          <span className="text-stone-400">Database</span>
+          {syncStatus === 'syncing' ? (
+            <span className="font-semibold text-amber-400 truncate">Menyinkronkan...</span>
+          ) : syncStatus === 'error' ? (
+            <span className="font-semibold text-rose-400 truncate">Gagal Sinkron</span>
+          ) : isCloudConnected ? (
+            <span className="font-semibold text-emerald-400 truncate">GSheet Aktif</span>
+          ) : (
+            <span className="font-semibold text-stone-400 truncate">Lokal (Offline)</span>
+          )}
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={onExportBackup}
-            className="py-2 px-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-xs font-semibold text-stone-200 transition flex items-center justify-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Backup</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectTab('backup')}
-            className="py-2 px-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-xs font-semibold text-stone-200 transition flex items-center justify-center gap-1.5"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Pulihkan</span>
-          </button>
-        </div>
+
+        {isCloudConnected ? (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={syncStatus === 'syncing'}
+              onClick={onPullCloud}
+              className="py-2 px-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 disabled:opacity-50 text-xs font-semibold text-stone-200 transition flex items-center justify-center gap-1.5"
+            >
+              <CloudDownload className="w-3.5 h-3.5" />
+              <span>Tarik</span>
+            </button>
+            <button
+              type="button"
+              disabled={syncStatus === 'syncing'}
+              onClick={onPushCloud}
+              className="py-2 px-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-xs font-semibold text-white transition flex items-center justify-center gap-1.5"
+            >
+              <CloudUpload className="w-3.5 h-3.5" />
+              <span>Kirim</span>
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => onSelectTab('appscript')}
+              className="py-2 px-2.5 rounded-xl bg-bakery-600 hover:bg-bakery-700 text-xs font-semibold text-white transition flex items-center justify-center gap-1.5"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              <span>Konek GSheet</span>
+            </button>
+            <button
+              type="button"
+              onClick={onExportBackup}
+              className="py-2 px-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-xs font-semibold text-stone-200 transition flex items-center justify-center gap-1.5"
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>JSON</span>
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   );

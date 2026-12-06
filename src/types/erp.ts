@@ -8,7 +8,10 @@ export type TabId =
   | 'ingredients'
   | 'cashflow'
   | 'assets'
+  | 'appscript'
   | 'backup';
+
+export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
 
 export type ViewMode = 'desktop' | 'mobile';
 

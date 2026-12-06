@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Building2,
   CalendarDays,
+  Cloud,
   CreditCard,
   Database,
   Flame,
@@ -14,13 +15,15 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import type { TabId } from '../../types/erp';
+import type { CloudSyncStatus, TabId } from '../../types/erp';
 
 interface MobileBottomNavProps {
   activeTab: TabId;
   unpaidCount: number;
   onSelectTab: (tab: TabId) => void;
   onOpenBrandModal: () => void;
+  isCloudConnected: boolean;
+  syncStatus: CloudSyncStatus;
   isMobileMode: boolean;
 }
 
@@ -46,6 +49,7 @@ const MORE_MENU_TABS: Array<{
   { id: 'ingredients', label: 'Bahan & Nota', subtitle: 'Stok dapur & belanja', icon: ReceiptText },
   { id: 'cashflow', label: 'Arus Kas', subtitle: 'Masuk, keluar & CSV', icon: Wallet },
   { id: 'assets', label: 'Aset & Alat', subtitle: 'Inventaris peralatan', icon: Building2 },
+  { id: 'appscript', label: 'Google Sheets', subtitle: 'Database cloud GSheet', icon: Cloud },
   { id: 'backup', label: 'Backup & Data', subtitle: 'Simpan & pulihkan JSON', icon: Database },
 ];
 
@@ -54,10 +58,21 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   unpaidCount,
   onSelectTab,
   onOpenBrandModal,
+  isCloudConnected,
+  syncStatus,
   isMobileMode,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const isMoreActive = MORE_MENU_TABS.some((t) => t.id === activeTab);
+
+  const storageStatusText =
+    syncStatus === 'syncing'
+      ? 'Menyinkronkan ke Google Sheets...'
+      : syncStatus === 'error'
+      ? 'Gagal sinkron Google Sheets (data tersimpan lokal)'
+      : isCloudConnected
+      ? 'Terhubung Google Sheets + Cache Lokal'
+      : 'Lokal Browser (Hubungkan GSheet di menu)';
 
   return (
     <>
@@ -76,9 +91,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             <div className="flex items-center justify-between pb-2 border-b border-stone-100">
               <div>
                 <h3 className="font-bold text-stone-900 text-sm">Semua Menu ERP</h3>
-                <p className="text-[11px] text-stone-500">
-                  Mode: Lokal Browser (Siap Offline)
-                </p>
+                <p className="text-[11px] text-stone-500">{storageStatusText}</p>
               </div>
               <button
                 type="button"

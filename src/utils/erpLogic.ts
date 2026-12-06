@@ -1282,6 +1282,165 @@ export function createBackupBundle(params: {
   };
 }
 
+export function sanitizeAppState(
+  candidateState: Partial<AppState> | null | undefined,
+  defaults: AppState
+): AppState {
+  if (!candidateState || typeof candidateState !== 'object' || Array.isArray(candidateState)) {
+    return defaults;
+  }
+
+  const rawBrand =
+    candidateState.brand && typeof candidateState.brand === 'object'
+      ? (candidateState.brand as Partial<BrandConfig>)
+      : {};
+  const rawBrandName = safeText(rawBrand.name, '');
+  const rawBrandLogo = safeText(rawBrand.logo, '');
+  const isOldLogo =
+    !rawBrandLogo ||
+    rawBrandLogo.includes('bakery_brand_logo_') ||
+    rawBrandLogo.includes('placehold.co');
+  const brand: BrandConfig = {
+    name:
+      !rawBrandName || rawBrandName === 'BakeFlow Artisan Bakery'
+        ? defaults.brand.name
+        : rawBrandName,
+    subtitle: safeText(rawBrand.subtitle, '') || defaults.brand.subtitle,
+    address: safeText(rawBrand.address, '') || defaults.brand.address,
+    logo: isOldLogo ? defaults.brand.logo : rawBrandLogo,
+  };
+
+  const rawProducts = Array.isArray(candidateState.products)
+    ? candidateState.products
+    : defaults.products;
+  const products: Product[] = rawProducts
+    .filter((p): p is Product => Boolean(p && typeof p === 'object' && !Array.isArray(p)))
+    .map((p) => {
+      const id = safeText(p.id, `PRD-${Math.random().toString(36).slice(2, 6)}`);
+      const name = safeText(p.name, 'Produk') || 'Produk';
+      const category = safeText(p.category, 'Roti') || 'Roti';
+      const rawImg = safeText(p.image, '');
+      const seedMatch = defaults.products.find((d) => d.id === id);
+      const image =
+        !rawImg || rawImg.trim() === '' || rawImg.includes('placehold.co')
+          ? seedMatch?.image || ''
+          : rawImg;
+      return {
+        id,
+        image,
+        name,
+        category,
+        cost: Number(p.cost) || 0,
+        price: Number(p.price) || 0,
+        stock: Number(p.stock) || 0,
+        bom: safeParseArray<BOMItem>(p.bom).filter(
+          (b): b is BOMItem => Boolean(b && typeof b === 'object')
+        ),
+      };
+    });
+
+  const ingredients: Ingredient[] = (
+    Array.isArray(candidateState.ingredients)
+      ? candidateState.ingredients
+      : defaults.ingredients
+  )
+    .filter((i): i is Ingredient => Boolean(i && typeof i === 'object' && !Array.isArray(i)))
+    .map((i) => ({
+      id: safeText(i.id, ''),
+      name: safeText(i.name, 'Bahan') || 'Bahan',
+      unit: safeText(i.unit, 'gr') || 'gr',
+      stock: Number(i.stock) || 0,
+      minStock: Number(i.minStock) || 0,
+      costPerUnit: Number(i.costPerUnit) || 0,
+    }));
+
+  const purchases: PurchaseNota[] = (
+    Array.isArray(candidateState.purchases) ? candidateState.purchases : []
+  )
+    .filter((n): n is PurchaseNota => Boolean(n && typeof n === 'object' && !Array.isArray(n)))
+    .map((n) => ({
+      id: safeText(n.id, ''),
+      date: safeText(n.date, ''),
+      supplier: safeText(n.supplier, ''),
+      extraFee: Number(n.extraFee) || 0,
+      total: Number(n.total) || 0,
+      items: safeParseArray<PurchaseItem>(n.items).filter(
+        (it): it is PurchaseItem => Boolean(it && typeof it === 'object')
+      ),
+    }));
+
+  const productions: ProductionBatch[] = (
+    Array.isArray(candidateState.productions) ? candidateState.productions : []
+  )
+    .map((b) => sanitizeProductionBatchRecord(b))
+    .filter((b): b is ProductionBatch => b !== null);
+
+  const preorders: PreOrder[] = (
+    Array.isArray(candidateState.preorders) ? candidateState.preorders : []
+  )
+    .map((po) => sanitizePreOrderRecord(po))
+    .filter((po): po is PreOrder => po !== null);
+
+  const sales: Sale[] = (Array.isArray(candidateState.sales) ? candidateState.sales : [])
+    .filter((s): s is Sale => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
+    .map((s) => {
+      const subtotal = Number(s.subtotal) || 0;
+      const discount = Number(s.discount) || 0;
+      const total = Number(s.total) || 0;
+      return {
+        id: safeText(s.id, ''),
+        date: safeText(s.date, ''),
+        customer: safeText(s.customer, 'Pelanggan Umum') || 'Pelanggan Umum',
+        payment: safeText(s.payment, 'Tunai') || 'Tunai',
+        subtotal,
+        discount,
+        shippingFee: resolveShippingFee(subtotal, discount, total, s.shippingFee),
+        total,
+        items: sanitizeOrderItems(s.items),
+      };
+    });
+
+  const cashflow: CashflowEntry[] = (
+    Array.isArray(candidateState.cashflow) ? candidateState.cashflow : []
+  )
+    .filter((c): c is CashflowEntry => Boolean(c && typeof c === 'object' && !Array.isArray(c)))
+    .map((c) => ({
+      id: safeText(c.id, ''),
+      date: safeText(c.date, ''),
+      type: c.type === 'keluar' ? 'keluar' : 'masuk',
+      category: safeText(c.category, 'Lainnya') || 'Lainnya',
+      note: safeText(c.note, ''),
+      amount: Number(c.amount) || 0,
+    }));
+
+  const assets: Asset[] = (
+    Array.isArray(candidateState.assets) ? candidateState.assets : defaults.assets
+  )
+    .filter((a): a is Asset => Boolean(a && typeof a === 'object' && !Array.isArray(a)))
+    .map((a) => ({
+      id: safeText(a.id, ''),
+      name: safeText(a.name, 'Aset') || 'Aset',
+      category: safeText(a.category, 'Lainnya') || 'Lainnya',
+      qty: Number(a.qty) || 0,
+      price: Number(a.price) || 0,
+      purchaseDate: safeText(a.purchaseDate, ''),
+      condition: safeText(a.condition, 'Baik') || 'Baik',
+      location: safeText(a.location, ''),
+    }));
+
+  return {
+    brand,
+    products,
+    ingredients,
+    purchases,
+    productions,
+    preorders,
+    sales,
+    cashflow,
+    assets,
+  };
+}
+
 export function parseBackupPayload(
   rawText: string,
   defaults: AppState
@@ -1340,123 +1499,7 @@ export function parseBackupPayload(
     };
   }
 
-  const rawBrand =
-    candidateState.brand && typeof candidateState.brand === 'object'
-      ? (candidateState.brand as Partial<BrandConfig>)
-      : {};
-  const rawBrandName = safeText(rawBrand.name, '');
-  const brand: BrandConfig = {
-    name:
-      !rawBrandName || rawBrandName === 'BakeFlow Artisan Bakery'
-        ? defaults.brand.name
-        : rawBrandName,
-    subtitle: safeText(rawBrand.subtitle, '') || defaults.brand.subtitle,
-    address: safeText(rawBrand.address, '') || defaults.brand.address,
-    logo: safeText(rawBrand.logo, '') || defaults.brand.logo,
-  };
-
-  const rawProducts = Array.isArray(candidateState.products)
-    ? candidateState.products
-    : defaults.products;
-  const products: Product[] = rawProducts
-    .filter((p): p is Product => Boolean(p && typeof p === 'object'))
-    .map((p) => ({
-      id: safeText(p.id, `PRD-${Math.random().toString(36).slice(2, 6)}`),
-      image: safeText(p.image, ''),
-      name: safeText(p.name, 'Produk') || 'Produk',
-      category: safeText(p.category, 'Roti') || 'Roti',
-      cost: Number(p.cost) || 0,
-      price: Number(p.price) || 0,
-      stock: Number(p.stock) || 0,
-      bom: safeParseArray<BOMItem>(p.bom),
-    }));
-
-  const ingredients: Ingredient[] = (
-    Array.isArray(candidateState.ingredients)
-      ? candidateState.ingredients
-      : defaults.ingredients
-  )
-    .filter((i): i is Ingredient => Boolean(i && typeof i === 'object'))
-    .map((i) => ({
-      id: safeText(i.id, ''),
-      name: safeText(i.name, 'Bahan'),
-      unit: safeText(i.unit, 'gr'),
-      stock: Number(i.stock) || 0,
-      minStock: Number(i.minStock) || 0,
-      costPerUnit: Number(i.costPerUnit) || 0,
-    }));
-
-  const purchases: PurchaseNota[] = (
-    Array.isArray(candidateState.purchases) ? candidateState.purchases : []
-  )
-    .filter((n): n is PurchaseNota => Boolean(n && typeof n === 'object'))
-    .map((n) => ({
-      id: safeText(n.id, ''),
-      date: safeText(n.date, ''),
-      supplier: safeText(n.supplier, ''),
-      extraFee: Number(n.extraFee) || 0,
-      total: Number(n.total) || 0,
-      items: safeParseArray<PurchaseItem>(n.items),
-    }));
-
-  const productions: ProductionBatch[] = (
-    Array.isArray(candidateState.productions) ? candidateState.productions : []
-  )
-    .map((b) => sanitizeProductionBatchRecord(b))
-    .filter((b): b is ProductionBatch => b !== null);
-
-  const preorders: PreOrder[] = (
-    Array.isArray(candidateState.preorders) ? candidateState.preorders : []
-  )
-    .map((po) => sanitizePreOrderRecord(po))
-    .filter((po): po is PreOrder => po !== null);
-
-  const sales: Sale[] = (Array.isArray(candidateState.sales) ? candidateState.sales : [])
-    .filter((s): s is Sale => Boolean(s && typeof s === 'object'))
-    .map((s) => {
-      const subtotal = Number(s.subtotal) || 0;
-      const discount = Number(s.discount) || 0;
-      const total = Number(s.total) || 0;
-      return {
-        id: safeText(s.id, ''),
-        date: safeText(s.date, ''),
-        customer: safeText(s.customer, 'Pelanggan Umum') || 'Pelanggan Umum',
-        payment: safeText(s.payment, 'Tunai') || 'Tunai',
-        subtotal,
-        discount,
-        shippingFee: resolveShippingFee(subtotal, discount, total, s.shippingFee),
-        total,
-        items: safeParseArray<OrderLineItem>(s.items),
-      };
-    });
-
-  const cashflow: CashflowEntry[] = (
-    Array.isArray(candidateState.cashflow) ? candidateState.cashflow : []
-  )
-    .filter((c): c is CashflowEntry => Boolean(c && typeof c === 'object'))
-    .map((c) => ({
-      id: safeText(c.id, ''),
-      date: safeText(c.date, ''),
-      type: c.type === 'keluar' ? 'keluar' : 'masuk',
-      category: safeText(c.category, 'Lainnya') || 'Lainnya',
-      note: safeText(c.note, ''),
-      amount: Number(c.amount) || 0,
-    }));
-
-  const assets: Asset[] = (
-    Array.isArray(candidateState.assets) ? candidateState.assets : defaults.assets
-  )
-    .filter((a): a is Asset => Boolean(a && typeof a === 'object'))
-    .map((a) => ({
-      id: safeText(a.id, ''),
-      name: safeText(a.name, 'Aset') || 'Aset',
-      category: safeText(a.category, 'Lainnya') || 'Lainnya',
-      qty: Number(a.qty) || 0,
-      price: Number(a.price) || 0,
-      purchaseDate: safeText(a.purchaseDate, ''),
-      condition: safeText(a.condition, 'Baik') || 'Baik',
-      location: safeText(a.location, ''),
-    }));
+  const nextState = sanitizeAppState(candidateState, defaults);
 
   const rawTpl = root.receiptTemplate;
   const receiptTemplate =
@@ -1469,18 +1512,6 @@ export function parseBackupPayload(
       ? root.printFormat
       : undefined;
 
-  const nextState: AppState = {
-    brand,
-    products,
-    ingredients,
-    purchases,
-    productions,
-    preorders,
-    sales,
-    cashflow,
-    assets,
-  };
-
   return {
     ok: true,
     state: nextState,
@@ -1488,12 +1519,12 @@ export function parseBackupPayload(
     ...(printFormat ? { printFormat } : {}),
     ...(typeof root.exportedAt === 'string' ? { exportedAt: root.exportedAt } : {}),
     counts: {
-      products: products.length,
-      ingredients: ingredients.length,
-      preorders: preorders.length,
-      sales: sales.length,
-      cashflow: cashflow.length,
-      assets: assets.length,
+      products: nextState.products.length,
+      ingredients: nextState.ingredients.length,
+      preorders: nextState.preorders.length,
+      sales: nextState.sales.length,
+      cashflow: nextState.cashflow.length,
+      assets: nextState.assets.length,
     },
   };
 }
