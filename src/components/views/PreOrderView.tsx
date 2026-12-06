@@ -16,6 +16,7 @@ interface PreOrderViewProps {
   onEditPO: (po: PreOrder) => void;
   onUpdateStatus: (poId: string, status: POStatus) => void;
   onPrintPO: (po: PreOrder) => void;
+  onBatchPrintPOs: (pos: PreOrder[]) => void;
   onOpenPayPO: (po: PreOrder) => void;
   onProducePO: (poId: string) => void;
 }
@@ -36,11 +37,13 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
   onEditPO,
   onUpdateStatus,
   onPrintPO,
+  onBatchPrintPOs,
   onOpenPayPO,
   onProducePO,
 }) => {
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const safePreorders = Array.isArray(preorders)
     ? preorders.filter((p): p is PreOrder => Boolean(p && typeof p === 'object'))
@@ -49,17 +52,46 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
     ? productions.filter((b): b is ProductionBatch => Boolean(b && typeof b === 'object'))
     : [];
 
+  const normalizedEntries = safePreorders.map((po, idx) => ({
+    po,
+    poId: safeText(po.id, `PO-${idx + 1}`) || `PO-${idx + 1}`,
+  }));
+
   const searchLower = search.toLowerCase();
-  const filtered = safePreorders.filter((p) => {
-    const status = safeText(p.status, 'Menunggu') || 'Menunggu';
-    const customer = safeText(p.customer, 'Pelanggan');
-    const id = safeText(p.id, '');
+  const filteredEntries = normalizedEntries.filter(({ po }) => {
+    const status = safeText(po.status, 'Menunggu') || 'Menunggu';
+    const customer = safeText(po.customer, 'Pelanggan');
+    const id = safeText(po.id, '');
     return (
       (statusFilter === 'all' || status === statusFilter) &&
       (customer.toLowerCase().includes(searchLower) ||
         id.toLowerCase().includes(searchLower))
     );
   });
+
+  const filteredIds = filteredEntries.map((entry) => entry.poId);
+  const selectedIdSet = new Set(selectedIds);
+  const selectedPOs = normalizedEntries
+    .filter((entry) => selectedIdSet.has(entry.poId))
+    .map((entry) => entry.po);
+  const selectedTotal = selectedPOs.reduce((sum, po) => sum + (Number(po.total) || 0), 0);
+  const allFilteredSelected =
+    filteredIds.length > 0 && filteredIds.every((id) => selectedIdSet.has(id));
+
+  const toggleSelectPO = (poId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(poId) ? prev.filter((id) => id !== poId) : [...prev, poId]
+    );
+  };
+
+  const handleToggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filteredIds);
+      setSelectedIds((prev) => prev.filter((id) => !filteredSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
 
   return (
     <div className="space-y-3.5 sm:space-y-5">
@@ -90,20 +122,66 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
         <button
           type="button"
           onClick={onOpenNewPO}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 sm:py-2.5 rounded-xl bg-bakery-600 hover:bg-bakery-700 text-white text-xs font-semibold transition"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2 sm:py-2.5 rounded-xl bg-bakery-600 hover:bg-bakery-700 text-white text-xs font-semibold transition whitespace-nowrap shrink-0"
         >
           + Buat Pre-Order Baru
         </button>
       </div>
 
+      {filteredEntries.length > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white px-3.5 py-2.5 sm:px-4 rounded-2xl border border-stone-200/80">
+          <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+            <button
+              type="button"
+              onClick={handleToggleSelectAllFiltered}
+              className="px-2.5 py-1.5 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-xs font-semibold text-stone-700 transition whitespace-nowrap shrink-0"
+            >
+              {allFilteredSelected
+                ? 'Batalkan Semua'
+                : `Pilih Semua (${filteredEntries.length})`}
+            </button>
+            <span className="text-xs text-stone-600 tabular-nums">
+              {selectedPOs.length > 0 ? (
+                <>
+                  <strong className="text-stone-900">{selectedPOs.length} faktur dipilih</strong>
+                  {' · Total '}
+                  <strong className="text-stone-900">{formatRupiah(selectedTotal)}</strong>
+                </>
+              ) : (
+                'Centang beberapa faktur untuk cetak barengan'
+              )}
+            </span>
+          </div>
+
+          {selectedPOs.length > 0 && (
+            <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-stone-600 hover:bg-stone-100 transition whitespace-nowrap shrink-0"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => onBatchPrintPOs(selectedPOs)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold transition whitespace-nowrap shrink-0"
+              >
+                <Printer className="w-3.5 h-3.5 shrink-0" />
+                <span>Cetak Terpilih ({selectedPOs.length})</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className={`grid gap-3 sm:gap-4 ${isMobileMode ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'}`}>
-        {filtered.length === 0 ? (
+        {filteredEntries.length === 0 ? (
           <div className="col-span-full py-10 text-center text-xs text-stone-400 bg-white rounded-2xl border border-stone-200">
             Tidak ada data Pre-Order.
           </div>
         ) : (
-          filtered.map((po, poIdx) => {
-            const poId = safeText(po.id, `PO-${poIdx + 1}`) || `PO-${poIdx + 1}`;
+          filteredEntries.map(({ po, poId }, poIdx) => {
             const poCustomer = safeText(po.customer, 'Pelanggan') || 'Pelanggan';
             const poPhone = safeText(po.phone, '');
             const poDueDate = safeText(po.dueDate, '-') || '-';
@@ -123,16 +201,30 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
               0
             );
             const hasKnownStatus = STATUS_OPTIONS.includes(poStatus as POStatus);
+            const isSelected = selectedIdSet.has(poId);
 
             return (
               <div
                 key={`${poId}-${poIdx}`}
-                className="bg-white rounded-2xl border border-stone-200/80 p-3.5 sm:p-4 space-y-2.5 sm:space-y-3"
+                className={`bg-white rounded-2xl border p-3.5 sm:p-4 space-y-2.5 sm:space-y-3 transition ${
+                  isSelected
+                    ? 'border-bakery-500 ring-2 ring-bakery-500/15'
+                    : 'border-stone-200/80'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-extrabold text-stone-900 text-sm">{poId}</span>
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectPO(poId)}
+                          aria-label={`Pilih faktur ${poId}`}
+                          className="w-4 h-4 rounded border-stone-300 text-bakery-600 focus:ring-bakery-500 cursor-pointer"
+                        />
+                        <span className="font-extrabold text-stone-900 text-sm">{poId}</span>
+                      </label>
                       <span
                         className={`text-[11px] font-bold tabular-nums ${
                           isPaid ? 'text-emerald-700' : 'text-rose-600'

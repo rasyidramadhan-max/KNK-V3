@@ -948,14 +948,10 @@ async function buildEscPosQrisFooterBytes(
   return new Uint8Array(out);
 }
 
-export async function printViaWebBluetooth(
-  receipt: ReceiptData,
-  brand: BrandConfig,
-  paperWidth: '58mm' | '80mm' = '58mm',
-  logoUrl?: string,
-  template?: ReceiptTemplateConfig,
-  qrisImageSrc?: string | null
-): Promise<{ printerName: string }> {
+async function ensureBluetoothCharacteristic(): Promise<{
+  device: BluetoothDeviceLike;
+  characteristic: BluetoothCharacteristicLike;
+}> {
   const nav = navigator as Navigator & {
     bluetooth?: {
       requestDevice: (opts: {
@@ -1016,40 +1012,104 @@ export async function printViaWebBluetooth(
     char = foundChar;
   }
 
+  return { device, characteristic: char };
+}
+
+async function buildBluetoothPayload(
+  receipt: ReceiptData,
+  brand: BrandConfig,
+  paperWidth: '58mm' | '80mm',
+  logoUrl?: string,
+  template?: ReceiptTemplateConfig,
+  qrisImageSrc?: string | null
+): Promise<Uint8Array> {
   const tpl = template || getDefaultReceiptTemplate(brand);
   const mode = tpl.bluetoothPrintMode ?? 'graphic';
 
-  let payload: Uint8Array;
   if (mode === 'graphic') {
-    payload = await buildEscPosGraphicPayload(receipt, brand, paperWidth, logoUrl, tpl, qrisImageSrc);
-  } else {
-    const logoHeader = tpl.showLogo ? await buildEscPosLogoHeaderBytes(logoUrl) : null;
-    const textBody = buildEscPosReceiptBytes(receipt, brand, paperWidth, tpl, {
-      skipInit: Boolean(logoHeader),
-    });
-    const qrisFooter = tpl.showQris
-      ? await buildEscPosQrisFooterBytes(receipt, tpl, qrisImageSrc)
-      : null;
-
-    // If QRIS raster footer is appended, trim trailing cut command from textBody so cut only happens once at the end
-    const bodySlice = qrisFooter ? textBody.slice(0, Math.max(0, textBody.length - 4)) : textBody;
-    const totalLen = (logoHeader?.length || 0) + bodySlice.length + (qrisFooter?.length || 0);
-    const merged = new Uint8Array(totalLen);
-    let offset = 0;
-    if (logoHeader) {
-      merged.set(logoHeader, offset);
-      offset += logoHeader.length;
-    }
-    merged.set(bodySlice, offset);
-    offset += bodySlice.length;
-    if (qrisFooter) {
-      merged.set(qrisFooter, offset);
-    }
-    payload = merged;
+    return buildEscPosGraphicPayload(receipt, brand, paperWidth, logoUrl, tpl, qrisImageSrc);
   }
 
-  await writeChunkedEscPos(char, payload);
+  const logoHeader = tpl.showLogo ? await buildEscPosLogoHeaderBytes(logoUrl) : null;
+  const textBody = buildEscPosReceiptBytes(receipt, brand, paperWidth, tpl, {
+    skipInit: Boolean(logoHeader),
+  });
+  const qrisFooter = tpl.showQris
+    ? await buildEscPosQrisFooterBytes(receipt, tpl, qrisImageSrc)
+    : null;
+
+  // If QRIS raster footer is appended, trim trailing cut command from textBody so cut only happens once at the end
+  const bodySlice = qrisFooter ? textBody.slice(0, Math.max(0, textBody.length - 4)) : textBody;
+  const totalLen = (logoHeader?.length || 0) + bodySlice.length + (qrisFooter?.length || 0);
+  const merged = new Uint8Array(totalLen);
+  let offset = 0;
+  if (logoHeader) {
+    merged.set(logoHeader, offset);
+    offset += logoHeader.length;
+  }
+  merged.set(bodySlice, offset);
+  offset += bodySlice.length;
+  if (qrisFooter) {
+    merged.set(qrisFooter, offset);
+  }
+  return merged;
+}
+
+export async function printViaWebBluetooth(
+  receipt: ReceiptData,
+  brand: BrandConfig,
+  paperWidth: '58mm' | '80mm' = '58mm',
+  logoUrl?: string,
+  template?: ReceiptTemplateConfig,
+  qrisImageSrc?: string | null
+): Promise<{ printerName: string }> {
+  const { device, characteristic } = await ensureBluetoothCharacteristic();
+  const payload = await buildBluetoothPayload(
+    receipt,
+    brand,
+    paperWidth,
+    logoUrl,
+    template,
+    qrisImageSrc
+  );
+  await writeChunkedEscPos(characteristic, payload);
   return { printerName: device.name || 'Printer Bluetooth' };
+}
+
+export async function printBatchViaWebBluetooth(
+  receipts: ReceiptData[],
+  brand: BrandConfig,
+  paperWidth: '58mm' | '80mm' = '58mm',
+  logoUrl?: string,
+  template?: ReceiptTemplateConfig,
+  qrisImageSources?: Array<string | null>,
+  onProgress?: (current: number, total: number) => void
+): Promise<{ printerName: string; count: number }> {
+  if (receipts.length === 0) {
+    throw new Error('Tidak ada faktur yang dipilih untuk dicetak.');
+  }
+  const { device, characteristic } = await ensureBluetoothCharacteristic();
+
+  for (let i = 0; i < receipts.length; i += 1) {
+    onProgress?.(i + 1, receipts.length);
+    const payload = await buildBluetoothPayload(
+      receipts[i],
+      brand,
+      paperWidth,
+      logoUrl,
+      template,
+      qrisImageSources?.[i]
+    );
+    await writeChunkedEscPos(characteristic, payload);
+    if (i < receipts.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+  }
+
+  return {
+    printerName: device.name || 'Printer Bluetooth',
+    count: receipts.length,
+  };
 }
 
 function escapeHtml(str: string): string {
@@ -1061,10 +1121,10 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function buildPrintableReceiptHtml(
+function renderReceiptBodyHtml(
   receipt: ReceiptData,
   brand: BrandConfig,
-  format: ReceiptPaperFormat = '80mm',
+  format: ReceiptPaperFormat,
   logoUrl?: string,
   template?: ReceiptTemplateConfig,
   qrisImageSrc?: string | null
@@ -1109,40 +1169,7 @@ export function buildPrintableReceiptHtml(
       )
       .join('');
 
-    return `<!doctype html>
-<html lang="id">
-<head>
-<meta charset="utf-8" />
-<title>Faktur ${safeId}</title>
-<style>
-  @page { size: A4 portrait; margin: 14mm; }
-  * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: #1c1917; margin: 0; font-size: 12px; line-height: 1.5; }
-  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #292524; padding-bottom: 14px; margin-bottom: 16px; gap: 16px; }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .brand img { width: 52px; height: 52px; border-radius: 9999px; object-fit: cover; border: 1px solid #d6d3d1; }
-  .brand h1 { margin: 0; font-size: 18px; font-weight: 800; }
-  .brand p { margin: 2px 0 0; color: #57534e; font-size: 11px; }
-  .doc-title { text-align: right; }
-  .doc-title h2 { margin: 0; font-size: 18px; letter-spacing: 0.04em; color: #a74d23; }
-  .doc-title p { margin: 2px 0 0; font-size: 12px; font-weight: 700; }
-  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; background: #fafaf9; border: 1px solid #e7e5e4; border-radius: 10px; padding: 12px; margin-bottom: 16px; }
-  .meta p { margin: 2px 0; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-variant-numeric: tabular-nums; }
-  th { background: #f5f5f4; color: #44403c; font-size: 11px; text-transform: uppercase; padding: 9px 10px; border-bottom: 2px solid #d6d3d1; text-align: left; }
-  .bottom-grid { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
-  .qris-box { border: 1px solid #e7e5e4; border-radius: 10px; padding: 10px 14px; text-align: center; background: #ffffff; }
-  .qris-box img { width: 132px; height: 132px; object-fit: contain; display: block; margin: 6px auto; }
-  .summary { width: 280px; margin-left: auto; font-variant-numeric: tabular-nums; }
-  .summary-row { display: flex; justify-content: space-between; padding: 4px 0; }
-  .summary-total { border-top: 2px solid #1c1917; margin-top: 6px; padding-top: 8px; font-size: 14px; font-weight: 800; }
-  .note { margin-top: 14px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; font-size: 11px; }
-  .footer { margin-top: 18px; text-align: center; color: #57534e; font-size: 11px; }
-  .signs { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 28px; text-align: center; }
-  .sign-box { padding-top: 48px; border-bottom: 1px solid #78716c; width: 180px; margin: 0 auto 6px; }
-</style>
-</head>
-<body>
+    return `
   <div class="header">
     <div class="brand">
       ${safeLogo ? `<img src="${safeLogo}" referrerpolicy="no-referrer" alt="Logo" />` : ''}
@@ -1208,12 +1235,9 @@ export function buildPrintableReceiptHtml(
     <div><div class="sign-box"></div><p>Hormat Kami (${safeName})</p></div>
     <div><div class="sign-box"></div><p>Penerima (${safeCustomer})</p></div>
   </div>
-  ${safeFooter1 || safeFooter2 ? `<div class="footer"><div>${safeFooter1}</div><div>${safeFooter2}</div></div>` : ''}
-</body>
-</html>`;
+  ${safeFooter1 || safeFooter2 ? `<div class="footer"><div>${safeFooter1}</div><div>${safeFooter2}</div></div>` : ''}`;
   }
 
-  const pageWidth = format === '58mm' ? '58mm' : '80mm';
   const thermalItems = receipt.items
     .map(
       (it) => `
@@ -1227,30 +1251,7 @@ export function buildPrintableReceiptHtml(
     )
     .join('');
 
-  return `<!doctype html>
-<html lang="id">
-<head>
-<meta charset="utf-8" />
-<title>Struk ${safeId}</title>
-<style>
-  @page { size: ${pageWidth} auto; margin: 2mm; }
-  * { box-sizing: border-box; }
-  body { font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif; width: ${pageWidth}; margin: 0 auto; padding: 6px 4px; color: #111827; font-size: ${format === '58mm' ? '10px' : '11.5px'}; line-height: 1.45; font-variant-numeric: tabular-nums; }
-  .center { text-align: center; }
-  .hr { border-top: 1px dashed #6b7280; margin: 7px 0; }
-  .row { width: 100%; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .item { margin: 5px 0; }
-  .item-name { font-weight: 700; color: #111827; }
-  img.logo { width: 52px; height: 52px; border-radius: 9999px; object-fit: cover; margin: 0 auto 6px; display: block; }
-  img.qris { width: ${format === '58mm' ? '128px' : '148px'}; height: ${format === '58mm' ? '128px' : '148px'}; object-fit: contain; margin: 6px auto; display: block; image-rendering: pixelated; }
-  .qris-label { font-weight: 700; font-size: ${format === '58mm' ? '10px' : '11px'}; }
-  .qris-amount { font-weight: 600; font-size: ${format === '58mm' ? '10px' : '11px'}; }
-  .store-name { font-size: ${format === '58mm' ? '14px' : '16px'}; font-weight: 600; color: #111827; }
-  .store-sub { font-size: ${format === '58mm' ? '10px' : '11px'}; color: #374151; }
-  .footer { text-align: center; margin-top: 12px; font-size: ${format === '58mm' ? '10px' : '11px'}; color: #111827; }
-</style>
-</head>
-<body>
+  return `
   <div class="center">
     ${safeLogo ? `<img class="logo" referrerpolicy="no-referrer" src="${safeLogo}" alt="Logo" />` : ''}
     <div class="store-name">${safeName}</div>
@@ -1284,8 +1285,127 @@ export function buildPrintableReceiptHtml(
          </div>`
       : ''
   }
-  ${safeFooter1 || safeFooter2 ? `<div class="footer">${safeFooter1 ? `<div>${safeFooter1}</div>` : ''}${safeFooter2 ? `<div>${safeFooter2}</div>` : ''}</div>` : ''}
-</body>
+  ${safeFooter1 || safeFooter2 ? `<div class="footer">${safeFooter1 ? `<div>${safeFooter1}</div>` : ''}${safeFooter2 ? `<div>${safeFooter2}</div>` : ''}</div>` : ''}`;
+}
+
+function getReceiptDocumentStyles(format: ReceiptPaperFormat): string {
+  if (format === 'a4') {
+    return `
+  @page { size: A4 portrait; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: #1c1917; margin: 0; font-size: 12px; line-height: 1.5; }
+  .batch-page { page-break-after: always; break-after: page; }
+  .batch-page:last-child { page-break-after: auto; break-after: auto; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #292524; padding-bottom: 14px; margin-bottom: 16px; gap: 16px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand img { width: 52px; height: 52px; border-radius: 9999px; object-fit: cover; border: 1px solid #d6d3d1; }
+  .brand h1 { margin: 0; font-size: 18px; font-weight: 800; }
+  .brand p { margin: 2px 0 0; color: #57534e; font-size: 11px; }
+  .doc-title { text-align: right; }
+  .doc-title h2 { margin: 0; font-size: 18px; letter-spacing: 0.04em; color: #a74d23; }
+  .doc-title p { margin: 2px 0 0; font-size: 12px; font-weight: 700; }
+  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; background: #fafaf9; border: 1px solid #e7e5e4; border-radius: 10px; padding: 12px; margin-bottom: 16px; }
+  .meta p { margin: 2px 0; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-variant-numeric: tabular-nums; }
+  th { background: #f5f5f4; color: #44403c; font-size: 11px; text-transform: uppercase; padding: 9px 10px; border-bottom: 2px solid #d6d3d1; text-align: left; }
+  .bottom-grid { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
+  .qris-box { border: 1px solid #e7e5e4; border-radius: 10px; padding: 10px 14px; text-align: center; background: #ffffff; }
+  .qris-box img { width: 132px; height: 132px; object-fit: contain; display: block; margin: 6px auto; }
+  .summary { width: 280px; margin-left: auto; font-variant-numeric: tabular-nums; }
+  .summary-row { display: flex; justify-content: space-between; padding: 4px 0; }
+  .summary-total { border-top: 2px solid #1c1917; margin-top: 6px; padding-top: 8px; font-size: 14px; font-weight: 800; }
+  .note { margin-top: 14px; padding: 10px 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; font-size: 11px; }
+  .footer { margin-top: 18px; text-align: center; color: #57534e; font-size: 11px; }
+  .signs { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 28px; text-align: center; }
+  .sign-box { padding-top: 48px; border-bottom: 1px solid #78716c; width: 180px; margin: 0 auto 6px; }`;
+  }
+
+  const pageWidth = format === '58mm' ? '58mm' : '80mm';
+  return `
+  @page { size: ${pageWidth} auto; margin: 2mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif; width: ${pageWidth}; margin: 0 auto; padding: 6px 4px; color: #111827; font-size: ${format === '58mm' ? '10px' : '11.5px'}; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  .batch-page { page-break-after: always; break-after: page; padding-bottom: 10px; }
+  .batch-page:last-child { page-break-after: auto; break-after: auto; padding-bottom: 0; }
+  .center { text-align: center; }
+  .hr { border-top: 1px dashed #6b7280; margin: 7px 0; }
+  .row { width: 100%; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .item { margin: 5px 0; }
+  .item-name { font-weight: 700; color: #111827; }
+  img.logo { width: 52px; height: 52px; border-radius: 9999px; object-fit: cover; margin: 0 auto 6px; display: block; }
+  img.qris { width: ${format === '58mm' ? '128px' : '148px'}; height: ${format === '58mm' ? '128px' : '148px'}; object-fit: contain; margin: 6px auto; display: block; image-rendering: pixelated; }
+  .qris-label { font-weight: 700; font-size: ${format === '58mm' ? '10px' : '11px'}; }
+  .qris-amount { font-weight: 600; font-size: ${format === '58mm' ? '10px' : '11px'}; }
+  .store-name { font-size: ${format === '58mm' ? '14px' : '16px'}; font-weight: 600; color: #111827; }
+  .store-sub { font-size: ${format === '58mm' ? '10px' : '11px'}; color: #374151; }
+  .footer { text-align: center; margin-top: 12px; font-size: ${format === '58mm' ? '10px' : '11px'}; color: #111827; }`;
+}
+
+export function buildPrintableReceiptHtml(
+  receipt: ReceiptData,
+  brand: BrandConfig,
+  format: ReceiptPaperFormat = '80mm',
+  logoUrl?: string,
+  template?: ReceiptTemplateConfig,
+  qrisImageSrc?: string | null
+): string {
+  const safeId = escapeHtml(receipt.id);
+  const titlePrefix = format === 'a4' ? 'Faktur' : 'Struk';
+  const bodyHtml = renderReceiptBodyHtml(receipt, brand, format, logoUrl, template, qrisImageSrc);
+  const styles = getReceiptDocumentStyles(format);
+
+  return `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<title>${titlePrefix} ${safeId}</title>
+<style>${styles}</style>
+</head>
+<body>${bodyHtml}</body>
+</html>`;
+}
+
+export function buildBatchPrintableReceiptHtml(
+  receipts: ReceiptData[],
+  brand: BrandConfig,
+  format: ReceiptPaperFormat = '80mm',
+  logoUrl?: string,
+  template?: ReceiptTemplateConfig,
+  qrisImageSources?: Array<string | null>
+): string {
+  if (receipts.length <= 1 && receipts[0]) {
+    return buildPrintableReceiptHtml(
+      receipts[0],
+      brand,
+      format,
+      logoUrl,
+      template,
+      qrisImageSources?.[0]
+    );
+  }
+  const styles = getReceiptDocumentStyles(format);
+  const pages = receipts
+    .map(
+      (receipt, idx) =>
+        `<section class="batch-page">${renderReceiptBodyHtml(
+          receipt,
+          brand,
+          format,
+          logoUrl,
+          template,
+          qrisImageSources?.[idx]
+        )}</section>`
+    )
+    .join('\n');
+
+  return `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<title>Cetak ${receipts.length} Faktur</title>
+<style>${styles}</style>
+</head>
+<body>${pages}</body>
 </html>`;
 }
 
@@ -1313,15 +1433,7 @@ function waitForIframeImages(doc: Document | null, maxWaitMs = 1500): Promise<vo
   ]);
 }
 
-export function printReceiptDirectIframe(
-  receipt: ReceiptData,
-  brand: BrandConfig,
-  format: ReceiptPaperFormat,
-  logoUrl?: string,
-  template?: ReceiptTemplateConfig,
-  qrisImageSrc?: string | null
-): void {
-  const html = buildPrintableReceiptHtml(receipt, brand, format, logoUrl, template, qrisImageSrc);
+function printHtmlViaHiddenIframe(html: string): void {
   try {
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
@@ -1365,6 +1477,37 @@ export function printReceiptDirectIframe(
   } catch {
     window.print();
   }
+}
+
+export function printReceiptDirectIframe(
+  receipt: ReceiptData,
+  brand: BrandConfig,
+  format: ReceiptPaperFormat,
+  logoUrl?: string,
+  template?: ReceiptTemplateConfig,
+  qrisImageSrc?: string | null
+): void {
+  const html = buildPrintableReceiptHtml(receipt, brand, format, logoUrl, template, qrisImageSrc);
+  printHtmlViaHiddenIframe(html);
+}
+
+export function printBatchReceiptsDirectIframe(
+  receipts: ReceiptData[],
+  brand: BrandConfig,
+  format: ReceiptPaperFormat,
+  logoUrl?: string,
+  template?: ReceiptTemplateConfig,
+  qrisImageSources?: Array<string | null>
+): void {
+  const html = buildBatchPrintableReceiptHtml(
+    receipts,
+    brand,
+    format,
+    logoUrl,
+    template,
+    qrisImageSources
+  );
+  printHtmlViaHiddenIframe(html);
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement | null> {

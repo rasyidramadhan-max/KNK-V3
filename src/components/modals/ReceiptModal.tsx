@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   Bluetooth,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Printer,
   QrCode,
@@ -22,6 +24,8 @@ import {
   getDefaultReceiptTemplate,
   getReceiptQrisAmount,
   isWebBluetoothSupported,
+  printBatchReceiptsDirectIframe,
+  printBatchViaWebBluetooth,
   printReceiptDirectIframe,
   printViaWebBluetooth,
   renderReceiptPngBlob,
@@ -30,7 +34,7 @@ import {
 } from '../../utils/thermalPrinter';
 
 interface ReceiptModalProps {
-  receipt: ReceiptData | null;
+  receipts: ReceiptData[];
   brand: BrandConfig;
   onClose: () => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -187,7 +191,7 @@ const SawtoothEdge: React.FC<{ direction: 'top' | 'bottom' }> = ({ direction }) 
 };
 
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({
-  receipt,
+  receipts,
   brand,
   onClose,
   onNotify,
@@ -198,7 +202,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     config: ReceiptTemplateConfig;
     isCustomized: boolean;
   }>(() => loadSavedTemplate(brand));
-  const [resolvedQrisSrc, setResolvedQrisSrc] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [resolvedQrisSources, setResolvedQrisSources] = useState<Array<string | null>>([]);
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(
+    null
+  );
   const [isPrintingBt, setIsPrintingBt] = useState(false);
   const [isExportingPng, setIsExportingPng] = useState(false);
   const [connectedPrinter, setConnectedPrinter] = useState<string | null>(() =>
@@ -206,10 +214,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   );
 
   useEffect(() => {
-    if (receipt) {
+    setActiveIndex(0);
+    setBatchProgress(null);
+    if (receipts.length > 0) {
       setConnectedPrinter(getConnectedPrinterName());
     }
-  }, [receipt]);
+  }, [receipts]);
 
   useEffect(() => {
     if (!templateState.isCustomized) {
@@ -224,19 +234,26 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   useEffect(() => {
     let active = true;
-    if (!receipt || !template.showQris) {
-      setResolvedQrisSrc(null);
+    if (receipts.length === 0 || !template.showQris) {
+      setResolvedQrisSources([]);
       return;
     }
-    void resolveReceiptQrisImageSrc(receipt, template).then((src) => {
-      if (active) setResolvedQrisSrc(src);
-    });
+    void Promise.all(receipts.map((item) => resolveReceiptQrisImageSrc(item, template))).then(
+      (sources) => {
+        if (active) setResolvedQrisSources(sources);
+      }
+    );
     return () => {
       active = false;
     };
-  }, [receipt, template]);
+  }, [receipts, template]);
 
-  if (!receipt) return null;
+  if (receipts.length === 0) return null;
+
+  const isBatch = receipts.length > 1;
+  const safeIndex = Math.min(activeIndex, receipts.length - 1);
+  const receipt = receipts[safeIndex];
+  const resolvedQrisSrc = resolvedQrisSources[safeIndex] ?? null;
 
   const fallbackLogo = getBrandFallbackLogo();
   const logoSrc = brand.logo || fallbackLogo;
@@ -316,23 +333,49 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   };
 
   const handleDirectPrint = () => {
+    if (isBatch) {
+      printBatchReceiptsDirectIframe(
+        receipts,
+        brand,
+        format,
+        logoSrc,
+        template,
+        resolvedQrisSources
+      );
+      return;
+    }
     printReceiptDirectIframe(receipt, brand, format, logoSrc, template, resolvedQrisSrc);
   };
 
   const handleBluetoothPrint = async () => {
     const paperWidth = format === '58mm' ? '58mm' : '80mm';
     setIsPrintingBt(true);
+    setBatchProgress(isBatch ? { current: 1, total: receipts.length } : null);
     try {
-      const res = await printViaWebBluetooth(
-        receipt,
-        brand,
-        paperWidth,
-        logoSrc,
-        template,
-        resolvedQrisSrc
-      );
-      setConnectedPrinter(res.printerName);
-      onNotify(`Faktur terkirim langsung ke ${res.printerName}!`, 'success');
+      if (isBatch) {
+        const res = await printBatchViaWebBluetooth(
+          receipts,
+          brand,
+          paperWidth,
+          logoSrc,
+          template,
+          resolvedQrisSources,
+          (current, total) => setBatchProgress({ current, total })
+        );
+        setConnectedPrinter(res.printerName);
+        onNotify(`Berhasil mengirim ${res.count} faktur ke ${res.printerName}!`, 'success');
+      } else {
+        const res = await printViaWebBluetooth(
+          receipt,
+          brand,
+          paperWidth,
+          logoSrc,
+          template,
+          resolvedQrisSrc
+        );
+        setConnectedPrinter(res.printerName);
+        onNotify(`Faktur terkirim langsung ke ${res.printerName}!`, 'success');
+      }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Gagal mencetak ke printer Bluetooth.';
@@ -341,32 +384,59 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       }
     } finally {
       setIsPrintingBt(false);
+      setBatchProgress(null);
     }
   };
 
   const handleDownloadPng = async () => {
     setIsExportingPng(true);
     try {
-      const blob = await renderReceiptPngBlob(
-        receipt,
-        brand,
-        format,
-        logoSrc,
-        template,
-        resolvedQrisSrc
-      );
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `faktur-${receipt.id.toLowerCase()}.png`;
-      a.click();
-      URL.revokeObjectURL(url);
-      onNotify(`Gambar faktur ${receipt.id} berhasil diunduh.`, 'success');
+      if (isBatch) {
+        for (let i = 0; i < receipts.length; i += 1) {
+          const item = receipts[i];
+          setBatchProgress({ current: i + 1, total: receipts.length });
+          const blob = await renderReceiptPngBlob(
+            item,
+            brand,
+            format,
+            logoSrc,
+            template,
+            resolvedQrisSources[i] ?? null
+          );
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `faktur-${item.id.toLowerCase()}.png`;
+          a.click();
+          URL.revokeObjectURL(url);
+          if (i < receipts.length - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 180));
+          }
+        }
+        onNotify(`${receipts.length} gambar faktur berhasil diunduh.`, 'success');
+      } else {
+        const blob = await renderReceiptPngBlob(
+          receipt,
+          brand,
+          format,
+          logoSrc,
+          template,
+          resolvedQrisSrc
+        );
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `faktur-${receipt.id.toLowerCase()}.png`;
+        a.click();
+        URL.revokeObjectURL(url);
+        onNotify(`Gambar faktur ${receipt.id} berhasil diunduh.`, 'success');
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menyimpan gambar faktur.';
       onNotify(msg, 'error');
     } finally {
       setIsExportingPng(false);
+      setBatchProgress(null);
     }
   };
 
@@ -377,7 +447,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Cetak Faktur dan Struk"
+      aria-label={isBatch ? `Cetak ${receipts.length} Faktur Gabungan` : 'Cetak Faktur dan Struk'}
       className="no-print-backdrop fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto"
     >
       <div
@@ -388,9 +458,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
         {/* Modal Top Bar */}
         <div className="no-print flex items-center justify-between gap-2 pb-2 border-b border-stone-100 shrink-0">
           <div className="min-w-0">
-            <h3 className="font-bold text-stone-900 text-sm">Cetak Faktur Langsung</h3>
+            <h3 className="font-bold text-stone-900 text-sm">
+              {isBatch
+                ? `Cetak Faktur Gabungan (${receipts.length} Faktur)`
+                : 'Cetak Faktur Langsung'}
+            </h3>
             <p className="text-[11px] text-stone-500 truncate">
-              Browser/PDF, PNG, atau Bluetooth — bisa dikustomisasi &amp; QRIS
+              {isBatch
+                ? '1 kali klik cetak semua faktur terpilih (PDF, Printer, Bluetooth, atau PNG)'
+                : 'Browser/PDF, PNG, atau Bluetooth — bisa dikustomisasi & QRIS'}
             </p>
           </div>
           <button
@@ -760,6 +836,48 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   Atur QRIS
                 </button>
               )}
+            </div>
+          )}
+
+          {isBatch && (
+            <div className="no-print flex items-center justify-between gap-2 bg-stone-50 border border-stone-200 rounded-xl px-2 py-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveIndex((prev) => Math.max(0, prev - 1))}
+                disabled={safeIndex === 0}
+                aria-label="Faktur sebelumnya"
+                className="p-1.5 rounded-lg bg-white border border-stone-200 text-stone-700 hover:bg-stone-100 disabled:opacity-40 shrink-0"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <select
+                  aria-label="Pilih faktur untuk pratinjau"
+                  value={safeIndex}
+                  onChange={(e) => setActiveIndex(Number(e.target.value) || 0)}
+                  className="w-full min-w-0 px-2 py-1 rounded-lg border border-stone-200 bg-white text-[11px] font-semibold text-stone-800 truncate"
+                >
+                  {receipts.map((item, idx) => (
+                    <option key={`${item.id}-${idx}`} value={idx}>
+                      {idx + 1}. {item.id} — {item.customer} ({formatRupiah(item.total)})
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[11px] font-bold text-stone-500 tabular-nums whitespace-nowrap shrink-0">
+                  {safeIndex + 1}/{receipts.length}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveIndex((prev) => Math.min(receipts.length - 1, prev + 1))}
+                disabled={safeIndex >= receipts.length - 1}
+                aria-label="Faktur berikutnya"
+                className="p-1.5 rounded-lg bg-white border border-stone-200 text-stone-700 hover:bg-stone-100 disabled:opacity-40 shrink-0"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 
@@ -1166,20 +1284,28 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             <button
               type="button"
               onClick={handleDirectPrint}
-              className="py-2.5 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+              className="py-2.5 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition whitespace-nowrap"
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Cetak / PDF</span>
+              <Printer className="w-3.5 h-3.5 shrink-0" />
+              <span>{isBatch ? `Cetak Semua (${receipts.length}) / PDF` : 'Cetak / PDF'}</span>
             </button>
 
             <button
               type="button"
               disabled={isExportingPng}
               onClick={() => void handleDownloadPng()}
-              className="py-2.5 px-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              className="py-2.5 px-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50 whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>{isExportingPng ? 'Memproses...' : 'Simpan PNG'}</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isExportingPng
+                  ? batchProgress
+                    ? `PNG ${batchProgress.current}/${batchProgress.total}...`
+                    : 'Memproses...'
+                  : isBatch
+                    ? `Simpan ${receipts.length} PNG`
+                    : 'Simpan PNG'}
+              </span>
             </button>
           </div>
 
@@ -1194,15 +1320,21 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   : 'bg-stone-100 text-stone-400 cursor-not-allowed'
               }`}
             >
-              <Bluetooth className="w-3.5 h-3.5" />
-              <span>
+              <Bluetooth className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
                 {isPrintingBt
-                  ? 'Mengirim ke Printer...'
+                  ? batchProgress
+                    ? `Mencetak ${batchProgress.current}/${batchProgress.total} ke Printer...`
+                    : 'Mengirim ke Printer...'
                   : btSupported
-                  ? connectedPrinter
-                    ? `Cetak Langsung ke ${connectedPrinter}`
-                    : `Cetak Bluetooth Thermal (${format})`
-                  : 'Bluetooth Thermal hanya tersedia di Chrome'}
+                    ? connectedPrinter
+                      ? isBatch
+                        ? `Cetak ${receipts.length} Faktur ke ${connectedPrinter}`
+                        : `Cetak Langsung ke ${connectedPrinter}`
+                      : isBatch
+                        ? `Cetak Bluetooth (${receipts.length} Faktur · ${format})`
+                        : `Cetak Bluetooth Thermal (${format})`
+                    : 'Bluetooth Thermal hanya tersedia di Chrome'}
               </span>
             </button>
           )}

@@ -62,6 +62,7 @@ import {
   buildAssetsCSV,
   buildBackupFilename,
   buildCashflowCSV,
+  buildPOReceiptData,
   calculateBOMCost,
   calculatePOTotals,
   checkoutCart,
@@ -312,7 +313,7 @@ export default function App() {
   const [isCashflowModalOpen, setCashflowModalOpen] = useState(false);
   const [isAssetModalOpen, setAssetModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
-  const [receipt, setReceipt] = useState<ReceiptData | null>(null);
+  const [receipts, setReceipts] = useState<ReceiptData[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
     title: string;
@@ -657,23 +658,25 @@ export default function App() {
     }
     commitState(res.nextState, true);
     setCart([]);
-    setReceipt({
-      title: 'STRUK KASIR',
-      id: res.sale.id,
-      date: res.sale.date,
-      customer: res.sale.customer,
-      payment: res.sale.payment,
-      items: res.sale.items,
-      subtotal: res.sale.subtotal,
-      discount: res.sale.discount,
-      shippingFee: res.sale.shippingFee,
-      total: res.sale.total,
-      cashReceived: params.payment === 'Tunai' ? params.cashReceived : undefined,
-      change:
-        params.payment === 'Tunai' && params.cashReceived > 0
-          ? Math.max(0, params.cashReceived - res.sale.total)
-          : undefined,
-    });
+    setReceipts([
+      {
+        title: 'STRUK KASIR',
+        id: res.sale.id,
+        date: res.sale.date,
+        customer: res.sale.customer,
+        payment: res.sale.payment,
+        items: res.sale.items,
+        subtotal: res.sale.subtotal,
+        discount: res.sale.discount,
+        shippingFee: res.sale.shippingFee,
+        total: res.sale.total,
+        cashReceived: params.payment === 'Tunai' ? params.cashReceived : undefined,
+        change:
+          params.payment === 'Tunai' && params.cashReceived > 0
+            ? Math.max(0, params.cashReceived - res.sale.total)
+            : undefined,
+      },
+    ]);
     notify(`Transaksi ${res.sale.id} berhasil!`, 'success');
     return true;
   };
@@ -1015,7 +1018,7 @@ export default function App() {
     setCashflowModalOpen(false);
     setAssetModalOpen(false);
     setEditingAsset(null);
-    setReceipt(null);
+    setReceipts([]);
     setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
     setActiveTab('dashboard');
   }, []);
@@ -1091,18 +1094,20 @@ export default function App() {
                 onUpdateCartQty={handleUpdateCartQty}
                 onClearCart={() => setCart([])}
                 onPrintSale={(s) =>
-                  setReceipt({
-                    title: 'FAKTUR PENJUALAN',
-                    id: s.id,
-                    date: s.date,
-                    customer: s.customer,
-                    payment: s.payment,
-                    items: s.items,
-                    subtotal: s.subtotal,
-                    discount: s.discount,
-                    shippingFee: resolveShippingFee(s.subtotal, s.discount, s.total, s.shippingFee),
-                    total: s.total,
-                  })
+                  setReceipts([
+                    {
+                      title: 'FAKTUR PENJUALAN',
+                      id: s.id,
+                      date: s.date,
+                      customer: s.customer,
+                      payment: s.payment,
+                      items: s.items,
+                      subtotal: s.subtotal,
+                      discount: s.discount,
+                      shippingFee: resolveShippingFee(s.subtotal, s.discount, s.total, s.shippingFee),
+                      total: s.total,
+                    },
+                  ])
                 }
                 onCheckout={handleCheckoutPOS}
               />
@@ -1126,29 +1131,8 @@ export default function App() {
                   setPreselectedProductionPoId(poId);
                   setActiveTab('production');
                 }}
-                onPrintPO={(po) =>
-                  setReceipt({
-                    title: 'FAKTUR PRE-ORDER',
-                    id: safeText(po.id, '-'),
-                    date: safeText(po.orderDate, ''),
-                    customer: safeText(po.customer, 'Pelanggan'),
-                    customerPhone: safeText(po.phone, ''),
-                    dueDate: safeText(po.dueDate, ''),
-                    note: safeText(po.note, ''),
-                    payment: (Number(po.paidAmount) || 0) >= (Number(po.total) || 0) ? 'LUNAS' : 'DP / CICILAN',
-                    items: sanitizeOrderItems(po.items),
-                    subtotal: Number(po.subtotal) || 0,
-                    discount: Number(po.discount) || 0,
-                    shippingFee: resolveShippingFee(
-                      po.subtotal,
-                      po.discount,
-                      po.total,
-                      po.shippingFee
-                    ),
-                    total: Number(po.total) || 0,
-                    paidAmount: Number(po.paidAmount) || 0,
-                  })
-                }
+                onPrintPO={(po) => setReceipts([buildPOReceiptData(po)])}
+                onBatchPrintPOs={(pos) => setReceipts(pos.map(buildPOReceiptData))}
                 onOpenPayPO={(po) => setPayingPO(po)}
               />
             )}
@@ -1158,29 +1142,7 @@ export default function App() {
                 preorders={state.preorders}
                 isMobileMode={isMobileMode}
                 onOpenPayPO={(po) => setPayingPO(po)}
-                onPrintPO={(po) =>
-                  setReceipt({
-                    title: 'FAKTUR PRE-ORDER',
-                    id: safeText(po.id, '-'),
-                    date: safeText(po.orderDate, ''),
-                    customer: safeText(po.customer, 'Pelanggan'),
-                    customerPhone: safeText(po.phone, ''),
-                    dueDate: safeText(po.dueDate, ''),
-                    note: safeText(po.note, ''),
-                    payment: (Number(po.paidAmount) || 0) >= (Number(po.total) || 0) ? 'LUNAS' : 'DP / CICILAN',
-                    items: sanitizeOrderItems(po.items),
-                    subtotal: Number(po.subtotal) || 0,
-                    discount: Number(po.discount) || 0,
-                    shippingFee: resolveShippingFee(
-                      po.subtotal,
-                      po.discount,
-                      po.total,
-                      po.shippingFee
-                    ),
-                    total: Number(po.total) || 0,
-                    paidAmount: Number(po.paidAmount) || 0,
-                  })
-                }
+                onPrintPO={(po) => setReceipts([buildPOReceiptData(po)])}
               />
             )}
 
@@ -1394,9 +1356,9 @@ export default function App() {
       />
 
       <ReceiptModal
-        receipt={receipt}
+        receipts={receipts}
         brand={state.brand}
-        onClose={() => setReceipt(null)}
+        onClose={() => setReceipts([])}
         onNotify={notify}
       />
 

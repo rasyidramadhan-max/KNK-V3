@@ -13,6 +13,7 @@ import type {
   ProductionBatch,
   PurchaseItem,
   PurchaseNota,
+  ReceiptData,
   ReceiptTemplateConfig,
   Sale,
 } from '../types/erp';
@@ -1528,4 +1529,28 @@ export function parseBackupPayload(
     },
   };
 }
+
+export function buildPOReceiptData(po: PreOrder): ReceiptData {
+  const subtotal = Number(po.subtotal) || 0;
+  const discount = Number(po.discount) || 0;
+  const total = Number(po.total) || 0;
+  const paidAmount = Number(po.paidAmount) || 0;
+  return {
+    title: 'FAKTUR PRE-ORDER',
+    id: safeText(po.id, '-'),
+    date: safeText(po.orderDate, ''),
+    customer: safeText(po.customer, 'Pelanggan'),
+    customerPhone: safeText(po.phone, ''),
+    dueDate: safeText(po.dueDate, ''),
+    note: safeText(po.note, ''),
+    payment: paidAmount >= total ? 'LUNAS' : 'DP / CICILAN',
+    items: sanitizeOrderItems(po.items),
+    subtotal,
+    discount,
+    shippingFee: resolveShippingFee(subtotal, discount, total, po.shippingFee),
+    total,
+    paidAmount,
+  };
+}
+
 

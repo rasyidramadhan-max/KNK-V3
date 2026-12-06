@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { BrandConfig, ReceiptData, ReceiptTemplateConfig } from '../types/erp';
 import {
+  buildBatchPrintableReceiptHtml,
   buildDynamicQrisPayload,
   buildEscPosReceiptBytes,
   buildPrintableReceiptHtml,
@@ -15,6 +16,7 @@ import {
   getReceiptQrisAmount,
   rgbaToEscPosRasterBands,
 } from './thermalPrinter';
+import { buildPOReceiptData } from './erpLogic';
 
 const BRAND_FIXTURE: BrandConfig = {
   name: 'Kin and Krust',
@@ -272,5 +274,82 @@ test('receipts render Subtotal and Ongkir across ESC/POS, A4 HTML, and 58mm HTML
   );
   assert.ok(html58.includes('<span>Ongkir</span><span>Rp 15.000</span>'));
 });
+
+test('buildPOReceiptData and buildBatchPrintableReceiptHtml render multi-invoice A4 and 58mm HTML with page breaks', async () => {
+  const po1Receipt = buildPOReceiptData({
+    id: 'PO-101',
+    orderDate: '2026-12-06T08:00:00.000Z',
+    dueDate: '2026-12-08',
+    customer: 'Ibu Sari',
+    phone: '08111',
+    status: 'Diproses',
+    subtotal: 100000,
+    discount: 0,
+    shippingFee: 10000,
+    total: 110000,
+    paidAmount: 50000,
+    note: 'Pagi',
+    items: [{ id: 'PRD-1', name: 'Croissant', price: 25000, qty: 4 }],
+    payments: [],
+  });
+  const po2Receipt = buildPOReceiptData({
+    id: 'PO-102',
+    orderDate: '2026-12-06T09:00:00.000Z',
+    dueDate: '2026-12-09',
+    customer: 'Pak Budi',
+    phone: '08222',
+    status: 'Menunggu',
+    subtotal: 80000,
+    discount: 5000,
+    shippingFee: 0,
+    total: 75000,
+    paidAmount: 75000,
+    note: '',
+    items: [{ id: 'PRD-2', name: 'Sourdough', price: 40000, qty: 2 }],
+    payments: [],
+  });
+
+  assert.equal(po1Receipt.shippingFee, 10000);
+  assert.equal(po1Receipt.payment, 'DP / CICILAN');
+  assert.equal(po2Receipt.payment, 'LUNAS');
+
+  const qr1 = await generateQrDataUrl('qr-1', 120);
+  const qr2 = await generateQrDataUrl('qr-2', 120);
+
+  const qrisTpl: ReceiptTemplateConfig = {
+    ...CUSTOM_TEMPLATE,
+    showQris: true,
+    qrisLabel: 'Scan QRIS untuk Pembayaran',
+  };
+
+  const batchA4 = buildBatchPrintableReceiptHtml(
+    [po1Receipt, po2Receipt],
+    BRAND_FIXTURE,
+    'a4',
+    BRAND_FIXTURE.logo,
+    qrisTpl,
+    [qr1, qr2]
+  );
+  assert.ok(batchA4.includes('<title>Cetak 2 Faktur</title>'));
+  assert.ok(batchA4.includes('page-break-after: always'));
+  assert.equal((batchA4.match(/<section class="batch-page">/g) || []).length, 2);
+  assert.ok(batchA4.includes('No.PO-101'));
+  assert.ok(batchA4.includes('No.PO-102'));
+  assert.ok(batchA4.includes('Nominal: Rp 60.000'));
+
+  const batch58 = buildBatchPrintableReceiptHtml(
+    [po1Receipt, po2Receipt],
+    BRAND_FIXTURE,
+    '58mm',
+    BRAND_FIXTURE.logo,
+    qrisTpl,
+    [qr1, qr2]
+  );
+  assert.ok(batch58.includes('width: 58mm'));
+  assert.equal((batch58.match(/<section class="batch-page">/g) || []).length, 2);
+  assert.ok(batch58.includes('Ibu Sari'));
+  assert.ok(batch58.includes('Pak Budi'));
+});
+
 
 
