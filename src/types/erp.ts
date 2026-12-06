@@ -8,6 +8,7 @@ export type TabId =
   | 'ingredients'
   | 'cashflow'
   | 'assets'
+  | 'accounts'
   | 'appscript'
   | 'backup';
 
@@ -215,4 +216,26 @@ export interface ToastMessage {
   id: string;
   message: string;
   type: 'success' | 'error' | 'info';
+}
+
+export type UserRole = 'admin' | 'kasir' | 'produksi';
+
+export interface UserAccountPublic {
+  id: string;
+  username: string;
+  fullName: string;
+  role: UserRole;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface StoredUserAccount extends UserAccountPublic {
+  salt: string;
+  passwordHash: string;
+}
+
+export interface AuthSession {
+  user: UserAccountPublic;
+  token: string;
+  source: 'local' | 'cloud';
 }

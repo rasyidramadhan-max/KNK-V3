@@ -7,21 +7,26 @@ import {
   Database,
   Flame,
   LayoutGrid,
+  LogOut,
   Menu,
   Package,
   ReceiptText,
   ShoppingCart,
   Store,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
-import type { CloudSyncStatus, TabId } from '../../types/erp';
+import type { CloudSyncStatus, TabId, UserAccountPublic } from '../../types/erp';
+import { USER_ROLE_LABELS, canAccessTab } from '../../utils/authLogic';
 
 interface MobileBottomNavProps {
   activeTab: TabId;
+  currentUser: UserAccountPublic;
   unpaidCount: number;
   onSelectTab: (tab: TabId) => void;
   onOpenBrandModal: () => void;
+  onLogout: () => void;
   isCloudConnected: boolean;
   syncStatus: CloudSyncStatus;
   isMobileMode: boolean;
@@ -49,21 +54,27 @@ const MORE_MENU_TABS: Array<{
   { id: 'ingredients', label: 'Bahan & Nota', subtitle: 'Stok dapur & belanja', icon: ReceiptText },
   { id: 'cashflow', label: 'Arus Kas', subtitle: 'Masuk, keluar & CSV', icon: Wallet },
   { id: 'assets', label: 'Aset & Alat', subtitle: 'Inventaris peralatan', icon: Building2 },
+  { id: 'accounts', label: 'Akun & Akses', subtitle: 'Profil, sandi & staf', icon: Users },
   { id: 'appscript', label: 'Google Sheets', subtitle: 'Database cloud GSheet', icon: Cloud },
   { id: 'backup', label: 'Backup & Data', subtitle: 'Simpan & pulihkan JSON', icon: Database },
 ];
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
+  currentUser,
   unpaidCount,
   onSelectTab,
   onOpenBrandModal,
+  onLogout,
   isCloudConnected,
   syncStatus,
   isMobileMode,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
-  const isMoreActive = MORE_MENU_TABS.some((t) => t.id === activeTab);
+  const isAdmin = currentUser.role === 'admin';
+  const visibleBottomTabs = BOTTOM_TABS.filter((t) => canAccessTab(currentUser.role, t.id));
+  const visibleMoreTabs = MORE_MENU_TABS.filter((t) => canAccessTab(currentUser.role, t.id));
+  const isMoreActive = visibleMoreTabs.some((t) => t.id === activeTab);
 
   const storageStatusText =
     syncStatus === 'syncing'
@@ -103,8 +114,28 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               </button>
             </div>
 
+            <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl bg-stone-50 border border-stone-200/80">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-stone-900 truncate">{currentUser.fullName}</p>
+                <p className="text-[11px] text-stone-500 truncate">
+                  @{currentUser.username} · {USER_ROLE_LABELS[currentUser.role]}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onLogout();
+                }}
+                className="px-3 py-1.5 rounded-xl bg-white border border-stone-200 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-xs font-semibold text-stone-700 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>Keluar</span>
+              </button>
+            </div>
+
             <div className="grid grid-cols-2 gap-2.5">
-              {MORE_MENU_TABS.map((item) => {
+              {visibleMoreTabs.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -142,17 +173,19 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                onOpenBrandModal();
-              }}
-              className="w-full py-2.5 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold flex items-center justify-center gap-2"
-            >
-              <Store className="w-3.5 h-3.5" />
-              <span>Ubah Nama, Alamat & Logo Toko</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenBrandModal();
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold flex items-center justify-center gap-2"
+              >
+                <Store className="w-3.5 h-3.5" />
+                <span>Ubah Nama, Alamat & Logo Toko</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -163,7 +196,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           isMobileMode ? 'flex max-w-[430px] mx-auto' : 'flex lg:hidden'
         } fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-stone-200 px-1.5 py-1.5 items-center justify-around shadow-lg`}
       >
-        {BOTTOM_TABS.map((item) => {
+        {visibleBottomTabs.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
@@ -197,7 +230,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         >
           <Menu className="w-4 h-4 mb-0.5" />
           <span>Menu</span>
-          {unpaidCount > 0 && (
+          {unpaidCount > 0 && canAccessTab(currentUser.role, 'settlement') && (
             <span className="absolute top-0.5 right-1 px-1 rounded bg-rose-600 text-white text-[9px] font-bold leading-tight tabular-nums">
               {unpaidCount}
             </span>

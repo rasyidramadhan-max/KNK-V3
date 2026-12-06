@@ -4,10 +4,13 @@ import type { AppState } from '../types/erp';
 import {
   buildCloudShareLink,
   extractGasUrlFromSearch,
+  fetchCloudAuthStatus,
   isValidGasUrl,
+  loginCloudAccount,
   mergeCloudPayloadIntoState,
   pullFromGoogleSheets,
   pushToGoogleSheets,
+  setupCloudAdmin,
 } from './cloudSync';
 
 function makeSampleState(): AppState {
@@ -244,6 +247,98 @@ test('pushToGoogleSheets uses text/plain simple CORS request with syncAll payloa
     const parsed = JSON.parse(capturedBody) as { action: string; payload: { brand: { name: string } } };
     assert.equal(parsed.action, 'syncAll');
     assert.equal(parsed.payload.brand.name, def.brand.name);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('fetchCloudAuthStatus, setupCloudAdmin, and loginCloudAccount handle Apps Script auth payloads', async () => {
+  const origFetch = globalThis.fetch;
+  let capturedBody = '';
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (!init?.method || init.method === 'GET') {
+      assert.ok(url.includes('action=authStatus'));
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          authSupported: true,
+          hasAccounts: true,
+          users: [
+            {
+              id: 'USR-1',
+              username: 'owner',
+              fullName: 'Rasyid',
+              role: 'admin',
+              active: true,
+              createdAt: '2026-12-06T00:00:00.000Z',
+            },
+          ],
+          brand: { name: 'Kin & Krust' },
+        }),
+        { status: 200 }
+      );
+    }
+
+    capturedBody = typeof init.body === 'string' ? init.body : '';
+    const req = JSON.parse(capturedBody) as { action: string };
+    return new Response(
+      JSON.stringify({
+        status: 'success',
+        token: 'tok-abc-123',
+        user: {
+          id: 'USR-1',
+          username: 'owner',
+          fullName: 'Rasyid',
+          role: 'admin',
+          active: true,
+          createdAt: '2026-12-06T00:00:00.000Z',
+        },
+        users: [
+          {
+            id: 'USR-1',
+            username: 'owner',
+            fullName: 'Rasyid',
+            role: 'admin',
+            active: true,
+            createdAt: '2026-12-06T00:00:00.000Z',
+          },
+        ],
+        actionEcho: req.action,
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  try {
+    const gas = 'https://script.google.com/macros/s/AKfycbAuth/exec';
+    const status = await fetchCloudAuthStatus(gas);
+    assert.equal(status.ok, true);
+    if (status.ok) {
+      assert.equal(status.authSupported, true);
+      assert.equal(status.hasAccounts, true);
+      assert.equal(status.users.length, 1);
+      assert.equal(status.brandName, 'Kin & Krust');
+    }
+
+    const setup = await setupCloudAdmin(gas, {
+      username: 'owner',
+      fullName: 'Rasyid',
+      password: 'secret123',
+    });
+    assert.equal(setup.ok, true);
+    if (setup.ok) {
+      assert.equal(setup.token, 'tok-abc-123');
+      assert.equal(setup.user.role, 'admin');
+    }
+
+    const login = await loginCloudAccount(gas, {
+      username: 'owner',
+      password: 'secret123',
+    });
+    assert.equal(login.ok, true);
+    assert.equal((JSON.parse(capturedBody) as { action: string }).action, 'authLogin');
   } finally {
     globalThis.fetch = origFetch;
   }

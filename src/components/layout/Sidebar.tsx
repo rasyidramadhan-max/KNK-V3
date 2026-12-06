@@ -9,22 +9,27 @@ import {
   Database,
   Flame,
   LayoutGrid,
+  LogOut,
   Package,
   Pencil,
   ReceiptText,
   ShoppingCart,
+  Users,
   Wallet,
 } from 'lucide-react';
-import type { BrandConfig, CloudSyncStatus, TabId } from '../../types/erp';
+import type { BrandConfig, CloudSyncStatus, TabId, UserAccountPublic } from '../../types/erp';
+import { USER_ROLE_LABELS, canAccessTab } from '../../utils/authLogic';
 import { getBrandFallbackLogo } from '../../utils/format';
 
 interface SidebarProps {
   activeTab: TabId;
   onSelectTab: (tab: TabId) => void;
   brand: BrandConfig;
+  currentUser: UserAccountPublic;
   unpaidCount: number;
   onOpenBrandModal: () => void;
   onExportBackup: () => void;
+  onLogout: () => void;
   isCloudConnected: boolean;
   syncStatus: CloudSyncStatus;
   onPullCloud: () => void;
@@ -48,9 +53,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
   brand,
+  currentUser,
   unpaidCount,
   onOpenBrandModal,
   onExportBackup,
+  onLogout,
   isCloudConnected,
   syncStatus,
   onPullCloud,
@@ -60,6 +67,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   if (isMobileMode) return null;
 
   const fallbackLogo = getBrandFallbackLogo();
+  const isAdmin = currentUser.role === 'admin';
+  const visibleNavItems = NAV_ITEMS.filter((item) => canAccessTab(currentUser.role, item.id));
 
   return (
     <aside
@@ -87,20 +96,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onOpenBrandModal}
-          aria-label="Edit Profil Toko dan Logo"
-          title="Ganti Logo & Nama Toko"
-          className="p-2 rounded-xl text-stone-400 hover:text-white hover:bg-stone-800 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bakery-500"
-        >
-          <Pencil className="w-4 h-4" />
-        </button>
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={onOpenBrandModal}
+            aria-label="Edit Profil Toko dan Logo"
+            title="Ganti Logo & Nama Toko"
+            className="p-2 rounded-xl text-stone-400 hover:text-white hover:bg-stone-800 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bakery-500"
+          >
+            <Pencil className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {/* Navigation Links */}
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {NAV_ITEMS.map((item) => {
+        {visibleNavItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
           return (
@@ -133,49 +144,97 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="pt-3 mt-3 border-t border-stone-800 space-y-1">
           <button
             type="button"
-            onClick={() => onSelectTab('appscript')}
-            aria-current={activeTab === 'appscript' ? 'page' : undefined}
-            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
-              activeTab === 'appscript'
+            onClick={() => onSelectTab('accounts')}
+            aria-current={activeTab === 'accounts' ? 'page' : undefined}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+              activeTab === 'accounts'
                 ? 'bg-bakery-600 text-white shadow-sm'
                 : 'text-stone-300 hover:bg-stone-800 hover:text-white'
             }`}
           >
-            <span className="flex items-center gap-3 min-w-0">
-              <Cloud className="w-4 h-4 shrink-0" />
-              <span className="truncate">Google Sheets</span>
-            </span>
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                syncStatus === 'syncing'
-                  ? 'bg-amber-400 animate-pulse'
-                  : syncStatus === 'error'
-                  ? 'bg-rose-400'
-                  : isCloudConnected
-                  ? 'bg-emerald-400'
-                  : 'bg-stone-600'
-              }`}
-            />
+            <Users className="w-4 h-4 shrink-0" />
+            <span className="truncate">Akun &amp; Akses</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSelectTab('backup')}
-            aria-current={activeTab === 'backup' ? 'page' : undefined}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
-              activeTab === 'backup'
-                ? 'bg-bakery-600 text-white shadow-sm'
-                : 'text-stone-300 hover:bg-stone-800 hover:text-white'
-            }`}
-          >
-            <Database className="w-4 h-4 shrink-0" />
-            <span className="truncate">Backup &amp; Data</span>
-          </button>
+          {canAccessTab(currentUser.role, 'appscript') && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('appscript')}
+              aria-current={activeTab === 'appscript' ? 'page' : undefined}
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'appscript'
+                  ? 'bg-bakery-600 text-white shadow-sm'
+                  : 'text-stone-300 hover:bg-stone-800 hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <Cloud className="w-4 h-4 shrink-0" />
+                <span className="truncate">Google Sheets</span>
+              </span>
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  syncStatus === 'syncing'
+                    ? 'bg-amber-400 animate-pulse'
+                    : syncStatus === 'error'
+                    ? 'bg-rose-400'
+                    : isCloudConnected
+                    ? 'bg-emerald-400'
+                    : 'bg-stone-600'
+                }`}
+              />
+            </button>
+          )}
+
+          {canAccessTab(currentUser.role, 'backup') && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('backup')}
+              aria-current={activeTab === 'backup' ? 'page' : undefined}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                activeTab === 'backup'
+                  ? 'bg-bakery-600 text-white shadow-sm'
+                  : 'text-stone-300 hover:bg-stone-800 hover:text-white'
+              }`}
+            >
+              <Database className="w-4 h-4 shrink-0" />
+              <span className="truncate">Backup &amp; Data</span>
+            </button>
+          )}
         </div>
       </nav>
 
-      {/* Google Sheets & Local Storage Footer */}
-      <div className="p-4 border-t border-stone-800 bg-stone-950/50 space-y-2.5">
+      {/* Active User & Database Footer */}
+      <div className="p-3.5 border-t border-stone-800 bg-stone-950/50 space-y-3">
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-stone-800/80">
+          <button
+            type="button"
+            onClick={() => onSelectTab('accounts')}
+            className="flex items-center gap-2 min-w-0 text-left group"
+          >
+            <span className="w-8 h-8 rounded-xl bg-bakery-600/20 border border-bakery-500/30 text-bakery-300 font-bold text-xs flex items-center justify-center shrink-0">
+              {currentUser.fullName.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-xs font-bold text-white truncate group-hover:text-bakery-300 transition">
+                {currentUser.fullName}
+              </span>
+              <span className="block text-[10px] text-stone-400 truncate">
+                {USER_ROLE_LABELS[currentUser.role]}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onLogout}
+            aria-label="Keluar dari akun"
+            title="Keluar dari akun"
+            className="px-2.5 py-1.5 rounded-lg bg-stone-800 hover:bg-rose-950 hover:text-rose-200 text-stone-300 text-[11px] font-semibold inline-flex items-center gap-1 transition whitespace-nowrap shrink-0"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>Keluar</span>
+          </button>
+        </div>
+
         <div className="flex items-center justify-between text-xs gap-2">
           <span className="text-stone-400">Database</span>
           {syncStatus === 'syncing' ? (
@@ -210,7 +269,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span>Kirim</span>
             </button>
           </div>
-        ) : (
+        ) : isAdmin ? (
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -229,7 +288,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span>JSON</span>
             </button>
           </div>
-        )}
+        ) : null}
       </div>
     </aside>
   );

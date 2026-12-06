@@ -20,6 +20,7 @@ function initSheets() {
   getOrCreateSheet(ss, "TransaksiPOS", ["NoStruk", "Tanggal", "Pelanggan", "Metode", "Subtotal", "Diskon", "Total", "DetailItem", "Ongkir"]);
   getOrCreateSheet(ss, "ArusKas", ["ID", "Tanggal", "Jenis", "Kategori", "Keterangan", "Nominal"]);
   getOrCreateSheet(ss, "Aset", ["ID", "Nama", "Kategori", "Qty", "HargaSatuan", "TanggalBeli", "Kondisi", "Lokasi"]);
+  getOrCreateSheet(ss, "AkunPengguna", ["ID", "Username", "NamaLengkap", "Peran", "Salt", "PasswordHash", "Aktif", "DibuatPada"]);
   return ss;
 }
 
@@ -95,9 +96,82 @@ function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
+function sha256Hex(str) {
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, str, Utilities.Charset.UTF_8);
+  var hex = "";
+  for (var i = 0; i < digest.length; i++) {
+    var v = (digest[i] < 0 ? digest[i] + 256 : digest[i]).toString(16);
+    hex += v.length === 1 ? "0" + v : v;
+  }
+  return hex;
+}
+
+function hashUserPassword(password, salt) {
+  var acc = salt + ":" + password;
+  for (var i = 0; i < 1000; i++) {
+    acc = sha256Hex(acc + ":" + salt);
+  }
+  return acc;
+}
+
+function constantTimeEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function normalizeUserRole(role) {
+  if (role === "admin" || role === "kasir" || role === "produksi") return role;
+  return "kasir";
+}
+
+function toPublicUserRow(r) {
+  return {
+    id: asText(r[0], ""),
+    username: asText(r[1], "").trim().toLowerCase(),
+    fullName: asText(r[2], ""),
+    role: normalizeUserRole(asText(r[3], "kasir")),
+    active: String(r[6]).toLowerCase() !== "false",
+    createdAt: asText(r[7], "")
+  };
+}
+
+function listPublicUsers(ss) {
+  var sheet = ss.getSheetByName("AkunPengguna");
+  if (!sheet) return [];
+  return readTable(sheet, toPublicUserRow);
+}
+
+function issueCloudSession(user) {
+  var token = Utilities.getUuid() + "-" + Utilities.getUuid();
+  var payload = JSON.stringify({
+    userId: user.id,
+    username: user.username,
+    role: user.role
+  });
+  CacheService.getScriptCache().put("sess_" + token, payload, 21600);
+  return token;
+}
+
+function getCloudSession(token) {
+  if (!token || typeof token !== "string") return null;
+  var raw = CacheService.getScriptCache().get("sess_" + token);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    return null;
+  }
+}
+
 function doGet(e) {
   try {
     var ss = initSheets();
+    var action = e && e.parameter && e.parameter.action ? String(e.parameter.action) : "";
+    var users = listPublicUsers(ss);
     var profilRows = readTable(ss.getSheetByName("Profil"), function(r) {
       return {
         name: asText(r[0], ""),
@@ -106,7 +180,21 @@ function doGet(e) {
         logo: asText(r[3], "")
       };
     });
+
+    if (action === "authStatus") {
+      return jsonResponse({
+        status: "success",
+        authSupported: true,
+        hasAccounts: users.length > 0,
+        users: users,
+        brand: profilRows.length > 0 ? profilRows[0] : null
+      });
+    }
+
     var data = {
+      authSupported: true,
+      hasAccounts: users.length > 0,
+      users: users,
       brand: profilRows.length > 0 ? profilRows[0] : null,
       products: readTable(ss.getSheetByName("Produk"), function(r) {
         return {
@@ -229,6 +317,216 @@ function doPost(e) {
   try {
     var ss = initSheets();
     var req = JSON.parse(e.postData.contents);
+    var userSheet = ss.getSheetByName("AkunPengguna");
+
+    if (req.action === "authSetupAdmin") {
+      var lock = LockService.getScriptLock();
+      lock.waitLock(8000);
+      try {
+        var existingUsers = listPublicUsers(ss);
+        if (existingUsers.length > 0) {
+          return jsonResponse({ status: "error", message: "Akun Owner sudah terdaftar di Google Sheets. Silakan login." });
+        }
+        var uName = asText(req.username, "").trim().toLowerCase();
+        var fName = asText(req.fullName, "").trim();
+        var pwd = asText(req.password, "");
+        if (!/^[a-z0-9._-]{3,32}$/.test(uName)) {
+          return jsonResponse({ status: "error", message: "Username harus 3–32 karakter huruf kecil, angka, titik, atau strip." });
+        }
+        if (fName.length < 2 || fName.length > 60) {
+          return jsonResponse({ status: "error", message: "Nama lengkap harus 2–60 karakter." });
+        }
+        if (pwd.length < 6) {
+          return jsonResponse({ status: "error", message: "Password minimal 6 karakter." });
+        }
+        var uid = "USR-" + Date.now().toString().slice(-6);
+        var salt = Utilities.getUuid().replace(/-/g, "");
+        var pwdHash = hashUserPassword(pwd, salt);
+        var nowIso = new Date().toISOString();
+        userSheet.appendRow([uid, uName, fName, "admin", salt, pwdHash, true, nowIso]);
+        var adminUser = { id: uid, username: uName, fullName: fName, role: "admin", active: true, createdAt: nowIso };
+        var token = issueCloudSession(adminUser);
+        return jsonResponse({ status: "success", user: adminUser, token: token, users: listPublicUsers(ss) });
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
+    if (req.action === "authLogin") {
+      var loginUser = asText(req.username, "").trim().toLowerCase();
+      var loginPwd = asText(req.password, "");
+      if (!loginUser || !loginPwd) {
+        return jsonResponse({ status: "error", message: "Username dan password wajib diisi." });
+      }
+      var rows = userSheet.getDataRange().getValues();
+      for (var i = 1; i < rows.length; i++) {
+        var row = rows[i];
+        if (!row[0]) continue;
+        if (asText(row[1], "").trim().toLowerCase() === loginUser) {
+          if (String(row[6]).toLowerCase() === "false") {
+            return jsonResponse({ status: "error", message: "Akun ini sedang dinonaktifkan oleh Owner." });
+          }
+          var rowSalt = asText(row[4], "");
+          var rowHash = asText(row[5], "");
+          var checkHash = hashUserPassword(loginPwd, rowSalt);
+          if (!constantTimeEqual(checkHash, rowHash)) {
+            return jsonResponse({ status: "error", message: "Username atau password salah." });
+          }
+          var pubUser = toPublicUserRow(row);
+          var sessionToken = issueCloudSession(pubUser);
+          return jsonResponse({ status: "success", user: pubUser, token: sessionToken, users: listPublicUsers(ss) });
+        }
+      }
+      return jsonResponse({ status: "error", message: "Username atau password salah." });
+    }
+
+    if (req.action === "authLogout") {
+      if (req.authToken) {
+        CacheService.getScriptCache().remove("sess_" + String(req.authToken));
+      }
+      return jsonResponse({ status: "success" });
+    }
+
+    if (req.action === "authCreateUser") {
+      var createSess = getCloudSession(req.authToken);
+      if (!createSess || createSess.role !== "admin") {
+        return jsonResponse({ status: "error", message: "Sesi tidak valid atau bukan Owner/Admin." });
+      }
+      var newU = asText(req.username, "").trim().toLowerCase();
+      var newF = asText(req.fullName, "").trim();
+      var newRole = normalizeUserRole(asText(req.role, "kasir"));
+      var newP = asText(req.password, "");
+      if (!/^[a-z0-9._-]{3,32}$/.test(newU)) {
+        return jsonResponse({ status: "error", message: "Username harus 3–32 karakter (huruf kecil/angka/._-)." });
+      }
+      if (newF.length < 2 || newF.length > 60) {
+        return jsonResponse({ status: "error", message: "Nama lengkap harus 2–60 karakter." });
+      }
+      if (newP.length < 6) {
+        return jsonResponse({ status: "error", message: "Password minimal 6 karakter." });
+      }
+      var curUsers = listPublicUsers(ss);
+      for (var ci = 0; ci < curUsers.length; ci++) {
+        if (curUsers[ci].username === newU) {
+          return jsonResponse({ status: "error", message: "Username sudah digunakan." });
+        }
+      }
+      var cid = "USR-" + Date.now().toString().slice(-6);
+      var csalt = Utilities.getUuid().replace(/-/g, "");
+      var chash = hashUserPassword(newP, csalt);
+      var cnow = new Date().toISOString();
+      userSheet.appendRow([cid, newU, newF, newRole, csalt, chash, true, cnow]);
+      return jsonResponse({
+        status: "success",
+        user: { id: cid, username: newU, fullName: newF, role: newRole, active: true, createdAt: cnow },
+        users: listPublicUsers(ss)
+      });
+    }
+
+    if (req.action === "authUpdateUser") {
+      var updSess = getCloudSession(req.authToken);
+      if (!updSess || updSess.role !== "admin") {
+        return jsonResponse({ status: "error", message: "Sesi tidak valid atau bukan Owner/Admin." });
+      }
+      var targetId = asText(req.targetId, "");
+      var allRows = userSheet.getDataRange().getValues();
+      var foundRowIdx = -1;
+      var activeAdminsOther = 0;
+      for (var ui = 1; ui < allRows.length; ui++) {
+        var r = allRows[ui];
+        if (!r[0]) continue;
+        if (asText(r[0], "") === targetId) {
+          foundRowIdx = ui + 1;
+        } else if (normalizeUserRole(asText(r[3], "")) === "admin" && String(r[6]).toLowerCase() !== "false") {
+          activeAdminsOther++;
+        }
+      }
+      if (foundRowIdx === -1) {
+        return jsonResponse({ status: "error", message: "Akun tidak ditemukan." });
+      }
+      var curRow = allRows[foundRowIdx - 1];
+      var updName = req.fullName !== undefined ? asText(req.fullName, "").trim() : asText(curRow[2], "");
+      var updRole = req.role !== undefined ? normalizeUserRole(asText(req.role, "kasir")) : normalizeUserRole(asText(curRow[3], "kasir"));
+      var updActive = req.active !== undefined ? Boolean(req.active) : String(curRow[6]).toLowerCase() !== "false";
+      if (updName.length < 2 || updName.length > 60) {
+        return jsonResponse({ status: "error", message: "Nama lengkap harus 2–60 karakter." });
+      }
+      if (activeAdminsOther === 0 && (updRole !== "admin" || !updActive)) {
+        return jsonResponse({ status: "error", message: "Minimal harus ada 1 akun Owner/Admin yang aktif." });
+      }
+      userSheet.getRange(foundRowIdx, 3, 1, 2).setValues([[updName, updRole]]);
+      userSheet.getRange(foundRowIdx, 7).setValue(updActive);
+      if (req.newPassword) {
+        var np = asText(req.newPassword, "");
+        if (np.length < 6) {
+          return jsonResponse({ status: "error", message: "Password baru minimal 6 karakter." });
+        }
+        var nsalt = Utilities.getUuid().replace(/-/g, "");
+        var nhash = hashUserPassword(np, nsalt);
+        userSheet.getRange(foundRowIdx, 5, 1, 2).setValues([[nsalt, nhash]]);
+      }
+      return jsonResponse({ status: "success", users: listPublicUsers(ss) });
+    }
+
+    if (req.action === "authChangePassword") {
+      var cpSess = getCloudSession(req.authToken);
+      if (!cpSess || !cpSess.userId) {
+        return jsonResponse({ status: "error", message: "Sesi login sudah berakhir. Silakan login ulang." });
+      }
+      var curPwd = asText(req.currentPassword, "");
+      var nextPwd = asText(req.newPassword, "");
+      if (nextPwd.length < 6) {
+        return jsonResponse({ status: "error", message: "Password baru minimal 6 karakter." });
+      }
+      var cpRows = userSheet.getDataRange().getValues();
+      for (var pi = 1; pi < cpRows.length; pi++) {
+        var pr = cpRows[pi];
+        if (asText(pr[0], "") === cpSess.userId) {
+          var pSalt = asText(pr[4], "");
+          var pHash = asText(pr[5], "");
+          if (!constantTimeEqual(hashUserPassword(curPwd, pSalt), pHash)) {
+            return jsonResponse({ status: "error", message: "Password saat ini tidak sesuai." });
+          }
+          var freshSalt = Utilities.getUuid().replace(/-/g, "");
+          var freshHash = hashUserPassword(nextPwd, freshSalt);
+          userSheet.getRange(pi + 1, 5, 1, 2).setValues([[freshSalt, freshHash]]);
+          return jsonResponse({ status: "success", message: "Password berhasil diperbarui." });
+        }
+      }
+      return jsonResponse({ status: "error", message: "Akun tidak ditemukan." });
+    }
+
+    if (req.action === "authDeleteUser") {
+      var delSess = getCloudSession(req.authToken);
+      if (!delSess || delSess.role !== "admin") {
+        return jsonResponse({ status: "error", message: "Sesi tidak valid atau bukan Owner/Admin." });
+      }
+      var delId = asText(req.targetId, "");
+      if (delId === delSess.userId) {
+        return jsonResponse({ status: "error", message: "Tidak dapat menghapus akun yang sedang aktif dipakai." });
+      }
+      var delRows = userSheet.getDataRange().getValues();
+      var delRowIdx = -1;
+      var remAdmins = 0;
+      for (var di = 1; di < delRows.length; di++) {
+        var dr = delRows[di];
+        if (!dr[0]) continue;
+        if (asText(dr[0], "") === delId) {
+          delRowIdx = di + 1;
+        } else if (normalizeUserRole(asText(dr[3], "")) === "admin" && String(dr[6]).toLowerCase() !== "false") {
+          remAdmins++;
+        }
+      }
+      if (delRowIdx === -1) {
+        return jsonResponse({ status: "error", message: "Akun tidak ditemukan." });
+      }
+      if (remAdmins === 0) {
+        return jsonResponse({ status: "error", message: "Tidak dapat menghapus akun Owner/Admin terakhir." });
+      }
+      userSheet.deleteRow(delRowIdx);
+      return jsonResponse({ status: "success", users: listPublicUsers(ss) });
+    }
+
     if (req.action === "syncAll") {
       var p = req.payload;
       if (p.brand) {

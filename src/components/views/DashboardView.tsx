@@ -1,10 +1,12 @@
 import React from 'react';
-import type { AppState, TabId } from '../../types/erp';
+import type { AppState, TabId, UserRole } from '../../types/erp';
+import { canAccessTab } from '../../utils/authLogic';
 import { computeDashboardMetrics } from '../../utils/erpLogic';
 import { formatRupiah } from '../../utils/format';
 
 interface DashboardViewProps {
   state: AppState;
+  userRole: UserRole;
   isMobileMode: boolean;
   onNavigate: (tab: TabId) => void;
   onOpenBrandModal: () => void;
@@ -12,12 +14,17 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   state,
+  userRole,
   isMobileMode,
   onNavigate,
   onOpenBrandModal,
 }) => {
   const metrics = computeDashboardMetrics(state);
   const recentCashflow = state.cashflow.slice(0, 6);
+  const canEditBrand = userRole === 'admin';
+  const canCashflow = canAccessTab(userRole, 'cashflow');
+  const canIngredients = canAccessTab(userRole, 'ingredients');
+  const canAssets = canAccessTab(userRole, 'assets');
   const liveDate = new Date().toLocaleDateString('id-ID', {
     weekday: 'long',
     day: 'numeric',
@@ -29,13 +36,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     <div className="space-y-3.5 sm:space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[11px] sm:text-xs font-medium text-stone-500">{liveDate}</p>
-        <button
-          type="button"
-          onClick={onOpenBrandModal}
-          className="text-[11px] sm:text-xs font-semibold text-bakery-700 hover:underline"
-        >
-          Ubah Logo & Nama Toko
-        </button>
+        {canEditBrand && (
+          <button
+            type="button"
+            onClick={onOpenBrandModal}
+            className="text-[11px] sm:text-xs font-semibold text-bakery-700 hover:underline"
+          >
+            Ubah Logo & Nama Toko
+          </button>
+        )}
       </div>
 
       {/* KPI Cards */}
@@ -105,13 +114,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           >
             {formatRupiah(metrics.profitLoss.netProfit)}
           </span>
-          <button
-            type="button"
-            onClick={() => onNavigate('cashflow')}
-            className="px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-[11px] font-semibold text-stone-700 transition"
-          >
-            Detail Kas
-          </button>
+          {canCashflow && (
+            <button
+              type="button"
+              onClick={() => onNavigate('cashflow')}
+              className="px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-[11px] font-semibold text-stone-700 transition"
+            >
+              Detail Kas
+            </button>
+          )}
         </div>
       </div>
 
@@ -128,13 +139,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         >
           <div className="px-4 sm:px-5 py-3 border-b border-stone-100 flex items-center justify-between">
             <h3 className="font-bold text-stone-900 text-xs sm:text-sm">Mutasi Kas Terbaru</h3>
-            <button
-              type="button"
-              onClick={() => onNavigate('cashflow')}
-              className="text-xs font-semibold text-bakery-700 hover:underline"
-            >
-              Lihat Semua
-            </button>
+            {canCashflow && (
+              <button
+                type="button"
+                onClick={() => onNavigate('cashflow')}
+                className="text-xs font-semibold text-bakery-700 hover:underline"
+              >
+                Lihat Semua
+              </button>
+            )}
           </div>
           <div className="divide-y divide-stone-100">
             {recentCashflow.length === 0 ? (
@@ -169,13 +182,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <h3 className="font-bold text-stone-900 text-xs sm:text-sm">
                 Peringatan Bahan Menipis
               </h3>
-              <button
-                type="button"
-                onClick={() => onNavigate('ingredients')}
-                className="text-xs font-semibold text-bakery-700 hover:underline"
-              >
-                Restok Nota
-              </button>
+              {canIngredients && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('ingredients')}
+                  className="text-xs font-semibold text-bakery-700 hover:underline"
+                >
+                  Restok Nota
+                </button>
+              )}
             </div>
             <div className="divide-y divide-stone-100">
               {metrics.lowStockIngredients.length === 0 ? (
@@ -194,13 +209,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         Sisa: {i.stock} {i.unit} · Min: {i.minStock}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('ingredients')}
-                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold shrink-0"
-                    >
-                      Beli
-                    </button>
+                    {canIngredients && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('ingredients')}
+                        className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold shrink-0"
+                      >
+                        Beli
+                      </button>
+                    )}
                   </div>
                 ))
               )}
@@ -216,13 +233,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {formatRupiah(metrics.totalAssetValue)}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('assets')}
-              className="px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-xs font-semibold text-stone-700 transition whitespace-nowrap"
-            >
-              Kelola Aset
-            </button>
+            {canAssets && (
+              <button
+                type="button"
+                onClick={() => onNavigate('assets')}
+                className="px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-xs font-semibold text-stone-700 transition whitespace-nowrap"
+              >
+                Kelola Aset
+              </button>
+            )}
           </div>
         </div>
       </div>

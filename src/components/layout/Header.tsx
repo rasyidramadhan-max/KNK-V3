@@ -1,6 +1,6 @@
 import React from 'react';
-import { Monitor, Plus, Smartphone } from 'lucide-react';
-import type { BrandConfig, TabId, ViewMode } from '../../types/erp';
+import { LogOut, Monitor, Plus, Smartphone, User } from 'lucide-react';
+import type { BrandConfig, TabId, UserAccountPublic, ViewMode } from '../../types/erp';
 import { getBrandFallbackLogo } from '../../utils/format';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 
@@ -41,6 +41,10 @@ export const PAGE_META: Record<TabId, { title: string; subtitle: string }> = {
     title: 'Aset & Inventaris',
     subtitle: 'Daftar peralatan oven, mixer, showcase, dan kondisi aset',
   },
+  accounts: {
+    title: 'Akun & Akses',
+    subtitle: 'Profil pengguna, ganti password, dan pengelolaan akun staf',
+  },
   appscript: {
     title: 'Google Sheets (Cloud)',
     subtitle: 'Simpan & sinkronkan data ERP di Google Spreadsheet via Apps Script',
@@ -55,18 +59,28 @@ interface HeaderProps {
   activeTab: TabId;
   brand: BrandConfig;
   viewMode: ViewMode;
+  currentUser: UserAccountPublic;
+  canEditBrand: boolean;
+  canCreatePO: boolean;
   onChangeViewMode: (mode: ViewMode) => void;
   onOpenBrandModal: () => void;
   onOpenPOModal: () => void;
+  onOpenAccounts: () => void;
+  onLogout: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
   brand,
   viewMode,
+  currentUser,
+  canEditBrand,
+  canCreatePO,
   onChangeViewMode,
   onOpenBrandModal,
   onOpenPOModal,
+  onOpenAccounts,
+  onLogout,
 }) => {
   const isMobileMode = viewMode === 'mobile';
   const meta = PAGE_META[activeTab];
@@ -75,22 +89,36 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-stone-200 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2.5">
       <div className="flex items-center gap-2 min-w-0">
-        <button
-          type="button"
-          onClick={onOpenBrandModal}
-          aria-label="Edit Profil Toko dan Logo"
-          className={`${isMobileMode ? 'flex' : 'flex lg:hidden'} shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bakery-500`}
-        >
-          <img
-            src={brand.logo || fallbackLogo}
-            onError={(e) => {
-              e.currentTarget.src = fallbackLogo;
-            }}
-            referrerPolicy="no-referrer"
-            alt={`Logo ${brand.name}`}
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover border border-stone-200 bg-bakery-500"
-          />
-        </button>
+        {canEditBrand ? (
+          <button
+            type="button"
+            onClick={onOpenBrandModal}
+            aria-label="Edit Profil Toko dan Logo"
+            className={`${isMobileMode ? 'flex' : 'flex lg:hidden'} shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bakery-500`}
+          >
+            <img
+              src={brand.logo || fallbackLogo}
+              onError={(e) => {
+                e.currentTarget.src = fallbackLogo;
+              }}
+              referrerPolicy="no-referrer"
+              alt={`Logo ${brand.name}`}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover border border-stone-200 bg-bakery-500"
+            />
+          </button>
+        ) : (
+          <div className={`${isMobileMode ? 'flex' : 'flex lg:hidden'} shrink-0`}>
+            <img
+              src={brand.logo || fallbackLogo}
+              onError={(e) => {
+                e.currentTarget.src = fallbackLogo;
+              }}
+              referrerPolicy="no-referrer"
+              alt={`Logo ${brand.name}`}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover border border-stone-200 bg-bakery-500"
+            />
+          </div>
+        )}
         <div className="min-w-0">
           <p
             className={`${
@@ -144,13 +172,40 @@ export const Header: React.FC<HeaderProps> = ({
 
         <PWAInstallButton />
 
+        {!isMobileMode && (
+          <button
+            type="button"
+            onClick={onOpenAccounts}
+            aria-label="Akun saya"
+            className="hidden md:inline-flex lg:hidden items-center gap-1.5 px-2.5 py-2 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-xs font-semibold text-stone-700 whitespace-nowrap shrink-0"
+          >
+            <User className="w-3.5 h-3.5" />
+            <span>@{currentUser.username}</span>
+          </button>
+        )}
+
+        {canCreatePO && (
+          <button
+            type="button"
+            onClick={onOpenPOModal}
+            className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-2 rounded-xl bg-bakery-600 hover:bg-bakery-700 text-white text-xs font-semibold shadow-sm transition whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>PO</span>
+          </button>
+        )}
+
         <button
           type="button"
-          onClick={onOpenPOModal}
-          className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-2 rounded-xl bg-bakery-600 hover:bg-bakery-700 text-white text-xs font-semibold shadow-sm transition whitespace-nowrap shrink-0"
+          onClick={onLogout}
+          aria-label="Keluar dari akun"
+          title="Keluar dari akun"
+          className={`${
+            isMobileMode ? 'inline-flex' : 'inline-flex lg:hidden'
+          } items-center gap-1 p-2 sm:px-2.5 sm:py-2 rounded-xl border border-stone-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-stone-600 text-xs font-semibold transition whitespace-nowrap shrink-0`}
         >
-          <Plus className="w-3.5 h-3.5" />
-          <span>PO</span>
+          <LogOut className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">Keluar</span>
         </button>
       </div>
     </header>

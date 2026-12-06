@@ -16,12 +16,14 @@ import { PreOrderModal, type PreOrderFormPayload } from './components/modals/Pre
 import { ProductModal } from './components/modals/ProductModal';
 import { PurchaseNotaModal } from './components/modals/PurchaseNotaModal';
 import { ReceiptModal } from './components/modals/ReceiptModal';
+import { AccountsView } from './components/views/AccountsView';
 import { AppsScriptView } from './components/views/AppsScriptView';
 import { AssetsView } from './components/views/AssetsView';
 import { CashflowView } from './components/views/CashflowView';
 import { DashboardView } from './components/views/DashboardView';
 import { DataBackupView } from './components/views/DataBackupView';
 import { IngredientsView } from './components/views/IngredientsView';
+import { LoginView } from './components/views/LoginView';
 import { POSView } from './components/views/POSView';
 import { PreOrderView } from './components/views/PreOrderView';
 import { ProductionView } from './components/views/ProductionView';
@@ -32,6 +34,7 @@ import { SEED_IMAGES } from './data/seedImages';
 import type {
   AppState,
   Asset,
+  AuthSession,
   BOMItem,
   BrandConfig,
   CashflowType,
@@ -45,15 +48,38 @@ import type {
   PurchaseItem,
   ReceiptData,
   ReceiptTemplateConfig,
+  StoredUserAccount,
   TabId,
   ToastMessage,
+  UserAccountPublic,
+  UserRole,
   ViewMode,
 } from './types/erp';
 import {
+  authenticateLocalAccount,
+  canAccessTab,
+  changeOwnLocalPassword,
+  createLocalUserAccount,
+  deleteLocalUserAccount,
+  generateSessionToken,
+  sanitizeStoredAccounts,
+  setupFirstLocalAdmin,
+  toPublicUser,
+  updateLocalUserAccount,
+} from './utils/authLogic';
+import {
+  changeCloudPassword,
+  createCloudUser,
+  deleteCloudUser,
   extractGasUrlFromSearch,
+  fetchCloudAuthStatus,
   isValidGasUrl,
+  loginCloudAccount,
+  logoutCloudSession,
   pullFromGoogleSheets,
   pushToGoogleSheets,
+  setupCloudAdmin,
+  updateCloudUser,
 } from './utils/cloudSync';
 import {
   applyPOPayment,
@@ -81,11 +107,30 @@ import {
 import { downloadCSV, getProductFallbackImage } from './utils/format';
 
 const STORAGE_KEY = 'bakeflow_erp_v4_data';
+const ACCOUNTS_STORAGE_KEY = 'bakeflow_erp_accounts_v1';
 const GAS_URL_KEY = 'bakeflow_gas_url';
 const GAS_AUTOSYNC_KEY = 'bakeflow_gas_autosync';
 const VIEW_MODE_KEY = 'bakeflow_erp_view_mode';
 const RECEIPT_FORMAT_KEY = 'bakeflow_print_format';
 const RECEIPT_TEMPLATE_KEY = 'bakeflow_receipt_template';
+
+function loadLocalAccounts(): StoredUserAccount[] {
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY);
+    if (!raw) return [];
+    return sanitizeStoredAccounts(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalAccounts(accounts: StoredUserAccount[]): void {
+  try {
+    localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function loadInitialGasUrl(): string {
   try {
@@ -280,6 +325,18 @@ export default function App() {
   const [cart, setCart] = useState<OrderLineItem[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  // Authentication state (session stays in memory only; never persist tokens in storage)
+  const [localAccounts, setLocalAccounts] = useState<StoredUserAccount[]>(loadLocalAccounts);
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [cloudAuthSupported, setCloudAuthSupported] = useState<boolean>(false);
+  const [cloudHasAccounts, setCloudHasAccounts] = useState<boolean>(false);
+  const [cloudUsers, setCloudUsers] = useState<UserAccountPublic[]>([]);
+  const [cloudBrandName, setCloudBrandName] = useState<string | null>(null);
+  const [isCheckingCloudAuth, setIsCheckingCloudAuth] = useState<boolean>(() =>
+    isValidGasUrl(loadInitialGasUrl())
+  );
+  const [authError, setAuthError] = useState<string | null>(null);
+
   // Google Sheets (Apps Script) cloud sync state
   const [gasUrl, setGasUrl] = useState<string>(loadInitialGasUrl);
   const [autoSync, setAutoSync] = useState<boolean>(loadInitialAutoSync);
@@ -292,7 +349,7 @@ export default function App() {
   const autoSyncRef = useRef<boolean>(autoSync);
   const syncTimerRef = useRef<number | null>(null);
   const pushSeqRef = useRef(0);
-  const hasBootPulledRef = useRef(false);
+  const hasCheckedBootAuthRef = useRef(false);
 
   stateRef.current = state;
   gasUrlRef.current = gasUrl;
@@ -461,14 +518,54 @@ export default function App() {
     [commitState, notify]
   );
 
-  // Auto-pull latest data from Google Sheets on initial app mount if configured
+  const checkCloudAuth = useCallback(
+    async (
+      targetUrl: string
+    ): Promise<{ ok: boolean; authSupported: boolean; hasAccounts: boolean }> => {
+      if (!isValidGasUrl(targetUrl)) {
+        setCloudAuthSupported(false);
+        setCloudHasAccounts(false);
+        setCloudUsers([]);
+        setCloudBrandName(null);
+        setIsCheckingCloudAuth(false);
+        return { ok: false, authSupported: false, hasAccounts: false };
+      }
+
+      setIsCheckingCloudAuth(true);
+      try {
+        const res = await fetchCloudAuthStatus(targetUrl);
+        if (!res.ok) {
+          setCloudAuthSupported(false);
+          setCloudHasAccounts(false);
+          setCloudUsers([]);
+          return { ok: false, authSupported: false, hasAccounts: false };
+        }
+        setCloudAuthSupported(res.authSupported);
+        setCloudHasAccounts(res.hasAccounts);
+        setCloudUsers(res.users);
+        setCloudBrandName(res.brandName || null);
+        return {
+          ok: true,
+          authSupported: res.authSupported,
+          hasAccounts: res.hasAccounts,
+        };
+      } finally {
+        setIsCheckingCloudAuth(false);
+      }
+    },
+    []
+  );
+
+  // Check cloud auth status on initial app mount if configured (no business data pulled before sign-in)
   useEffect(() => {
-    if (hasBootPulledRef.current) return;
-    hasBootPulledRef.current = true;
+    if (hasCheckedBootAuthRef.current) return;
+    hasCheckedBootAuthRef.current = true;
     if (isValidGasUrl(gasUrl) && typeof navigator !== 'undefined' && navigator.onLine !== false) {
-      void handlePullFromCloud(gasUrl, { silentSuccess: true });
+      void checkCloudAuth(gasUrl);
+    } else {
+      setIsCheckingCloudAuth(false);
     }
-  }, [gasUrl, handlePullFromCloud]);
+  }, [checkCloudAuth, gasUrl]);
 
   const handleSaveGasUrl = useCallback(
     (url: string) => {
@@ -484,9 +581,10 @@ export default function App() {
       } catch {
         // ignore storage errors
       }
+      void checkCloudAuth(clean);
       void handlePullFromCloud(clean);
     },
-    [handlePullFromCloud, notify]
+    [checkCloudAuth, handlePullFromCloud, notify]
   );
 
   const handleClearGasUrl = useCallback(() => {
@@ -498,13 +596,24 @@ export default function App() {
     setGasUrl('');
     setSyncStatus('idle');
     setLastSyncError(null);
+    setCloudAuthSupported(false);
+    setCloudHasAccounts(false);
+    setCloudUsers([]);
+    setCloudBrandName(null);
     try {
       localStorage.removeItem(GAS_URL_KEY);
     } catch {
       // ignore storage errors
     }
+    if (session?.source === 'cloud') {
+      setSession(null);
+      setCart([]);
+      setAuthError(null);
+      notify('Koneksi Google Sheets diputuskan. Silakan masuk dengan akun lokal.', 'info');
+      return;
+    }
     notify('Koneksi Google Sheets diputuskan. Mode penyimpanan lokal aktif.', 'info');
-  }, [notify]);
+  }, [notify, session]);
 
   const handleToggleAutoSync = useCallback(
     (enabled: boolean) => {
@@ -1023,11 +1132,314 @@ export default function App() {
     setActiveTab('dashboard');
   }, []);
 
+  // Auth & Account Handlers
+  const handleConnectGasFromLogin = useCallback(
+    async (url: string) => {
+      const clean = url.trim();
+      if (!isValidGasUrl(clean)) {
+        setAuthError('URL Apps Script tidak valid (harus diawali https://).');
+        return;
+      }
+      setAuthError(null);
+      gasUrlRef.current = clean;
+      setGasUrl(clean);
+      try {
+        localStorage.setItem(GAS_URL_KEY, clean);
+      } catch {
+        // ignore storage errors
+      }
+      const res = await checkCloudAuth(clean);
+      if (!res.ok) {
+        notify('Google Sheets belum merespons pemeriksaan akun. Mode lokal tetap aktif.', 'info');
+        return;
+      }
+      if (!res.authSupported) {
+        notify(
+          'Google Sheets terhubung, tetapi Code.gs belum memiliki fitur akun. Masuk dengan akun lokal lalu perbarui Code.gs.',
+          'info'
+        );
+        return;
+      }
+      notify('Terhubung ke akun Google Sheets!', 'success');
+    },
+    [checkCloudAuth, notify]
+  );
+
+  const handleSetupFirstAdmin = useCallback(
+    async (params: { fullName: string; username: string; password: string }) => {
+      setAuthError(null);
+      if (isValidGasUrl(gasUrl) && cloudAuthSupported) {
+        const res = await setupCloudAdmin(gasUrl, params);
+        if (!res.ok) {
+          setAuthError(res.error);
+          return;
+        }
+        setCloudUsers(res.users);
+        setCloudHasAccounts(true);
+        setSession({ user: res.user, token: res.token, source: 'cloud' });
+        setActiveTab('dashboard');
+        notify(`Akun Owner ${res.user.fullName} berhasil dibuat di Google Sheets!`, 'success');
+        void handlePullFromCloud(gasUrl, { silentSuccess: true });
+        return;
+      }
+
+      const res = await setupFirstLocalAdmin(localAccounts, params);
+      if (!res.ok) {
+        setAuthError(res.error);
+        return;
+      }
+      setLocalAccounts(res.nextAccounts);
+      saveLocalAccounts(res.nextAccounts);
+      setSession({ user: res.user, token: generateSessionToken(), source: 'local' });
+      setActiveTab('dashboard');
+      notify(`Akun Owner ${res.user.fullName} berhasil dibuat!`, 'success');
+      if (isValidGasUrl(gasUrl)) {
+        void handlePullFromCloud(gasUrl, { silentSuccess: true });
+      }
+    },
+    [cloudAuthSupported, gasUrl, handlePullFromCloud, localAccounts, notify]
+  );
+
+  const handleLogin = useCallback(
+    async (username: string, password: string) => {
+      setAuthError(null);
+      if (isValidGasUrl(gasUrl) && cloudAuthSupported) {
+        const res = await loginCloudAccount(gasUrl, { username, password });
+        if (!res.ok) {
+          setAuthError(res.error);
+          return;
+        }
+        setCloudUsers(res.users);
+        setSession({ user: res.user, token: res.token, source: 'cloud' });
+        setActiveTab('dashboard');
+        notify(`Selamat datang, ${res.user.fullName}!`, 'success');
+        void handlePullFromCloud(gasUrl, { silentSuccess: true });
+        return;
+      }
+
+      const res = await authenticateLocalAccount(localAccounts, username, password);
+      if (!res.ok) {
+        setAuthError(res.error);
+        return;
+      }
+      setSession({ user: res.user, token: generateSessionToken(), source: 'local' });
+      setActiveTab('dashboard');
+      notify(`Selamat datang, ${res.user.fullName}!`, 'success');
+      if (isValidGasUrl(gasUrl)) {
+        void handlePullFromCloud(gasUrl, { silentSuccess: true });
+      }
+    },
+    [cloudAuthSupported, gasUrl, handlePullFromCloud, localAccounts, notify]
+  );
+
+  const handleLogout = useCallback(() => {
+    if (session?.source === 'cloud' && isValidGasUrl(gasUrl)) {
+      void logoutCloudSession(gasUrl, session.token);
+    }
+    setSession(null);
+    setCart([]);
+    setAuthError(null);
+    resetOpenModals();
+    notify('Anda telah keluar dari akun.', 'info');
+  }, [gasUrl, notify, resetOpenModals, session]);
+
+  const handleCreateUser = useCallback(
+    async (params: {
+      fullName: string;
+      username: string;
+      role: UserRole;
+      password: string;
+    }): Promise<boolean> => {
+      if (!session) return false;
+      if (session.source === 'cloud') {
+        const res = await createCloudUser(gasUrl, session.token, params);
+        if (!res.ok) {
+          notify(res.error, 'error');
+          return false;
+        }
+        setCloudUsers(res.users);
+        notify(`Akun @${res.user.username} berhasil dibuat di Google Sheets!`, 'success');
+        return true;
+      }
+
+      const res = await createLocalUserAccount(localAccounts, session.user, params);
+      if (!res.ok) {
+        notify(res.error, 'error');
+        return false;
+      }
+      setLocalAccounts(res.nextAccounts);
+      saveLocalAccounts(res.nextAccounts);
+      notify(`Akun @${res.user.username} berhasil dibuat!`, 'success');
+      return true;
+    },
+    [gasUrl, localAccounts, notify, session]
+  );
+
+  const handleUpdateUser = useCallback(
+    async (params: {
+      targetId: string;
+      fullName?: string;
+      role?: UserRole;
+      active?: boolean;
+      newPassword?: string;
+    }): Promise<boolean> => {
+      if (!session) return false;
+      if (session.source === 'cloud') {
+        const res = await updateCloudUser(gasUrl, session.token, params);
+        if (!res.ok) {
+          notify(res.error, 'error');
+          return false;
+        }
+        setCloudUsers(res.users);
+        const selfUpdated = res.users.find((u) => u.id === session.user.id);
+        if (selfUpdated) {
+          setSession((prev) => (prev ? { ...prev, user: selfUpdated } : prev));
+        }
+        notify('Data akun berhasil diperbarui!', 'success');
+        return true;
+      }
+
+      const res = await updateLocalUserAccount(localAccounts, session.user, params);
+      if (!res.ok) {
+        notify(res.error, 'error');
+        return false;
+      }
+      setLocalAccounts(res.nextAccounts);
+      saveLocalAccounts(res.nextAccounts);
+      if (res.updatedUser.id === session.user.id) {
+        setSession((prev) => (prev ? { ...prev, user: res.updatedUser } : prev));
+      }
+      notify('Data akun berhasil diperbarui!', 'success');
+      return true;
+    },
+    [gasUrl, localAccounts, notify, session]
+  );
+
+  const handleChangeOwnPassword = useCallback(
+    async (params: { currentPassword: string; newPassword: string }): Promise<boolean> => {
+      if (!session) return false;
+      if (session.source === 'cloud') {
+        const res = await changeCloudPassword(gasUrl, session.token, params);
+        if (!res.ok) {
+          notify(res.error, 'error');
+          return false;
+        }
+        notify('Password Anda berhasil diubah!', 'success');
+        return true;
+      }
+
+      const res = await changeOwnLocalPassword(localAccounts, session.user, params);
+      if (!res.ok) {
+        notify(res.error, 'error');
+        return false;
+      }
+      setLocalAccounts(res.nextAccounts);
+      saveLocalAccounts(res.nextAccounts);
+      notify('Password Anda berhasil diubah!', 'success');
+      return true;
+    },
+    [gasUrl, localAccounts, notify, session]
+  );
+
+  const handleDeleteUser = useCallback(
+    async (targetUser: UserAccountPublic) => {
+      if (!session) return;
+      setConfirmDialog({
+        isOpen: true,
+        title: 'Hapus Akun Pengguna?',
+        message: `Akun "${targetUser.fullName}" (@${targetUser.username}) akan dihapus permanen dan tidak bisa masuk lagi.`,
+        onConfirm: () => {
+          setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+          if (session.source === 'cloud') {
+            void deleteCloudUser(gasUrl, session.token, targetUser.id).then((res) => {
+              if (!res.ok) {
+                notify(res.error, 'error');
+                return;
+              }
+              setCloudUsers(res.users);
+              notify(`Akun @${targetUser.username} dihapus.`, 'info');
+            });
+            return;
+          }
+
+          const res = deleteLocalUserAccount(localAccounts, session.user, targetUser.id);
+          if (!res.ok) {
+            notify(res.error, 'error');
+            return;
+          }
+          setLocalAccounts(res.nextAccounts);
+          saveLocalAccounts(res.nextAccounts);
+          notify(`Akun @${targetUser.username} dihapus.`, 'info');
+        },
+      });
+    },
+    [gasUrl, localAccounts, notify, session]
+  );
+
+  const handleSelectTab = useCallback(
+    (tab: TabId) => {
+      if (!session) return;
+      if (!canAccessTab(session.user.role, tab)) {
+        notify('Akun Anda tidak memiliki akses ke menu tersebut.', 'error');
+        return;
+      }
+      setActiveTab(tab);
+    },
+    [notify, session]
+  );
+
+  const handleOpenBrandModalGuarded = useCallback(() => {
+    if (!session || session.user.role !== 'admin') {
+      notify('Hanya Owner / Admin yang dapat mengubah profil toko.', 'error');
+      return;
+    }
+    setBrandModalOpen(true);
+  }, [notify, session]);
+
   const unpaidPOCount = state.preorders.filter(
     (p) => p && p.status !== 'Dibatalkan' && (Number(p.total) || 0) - (Number(p.paidAmount) || 0) > 0
   ).length;
 
   const isMobileMode = viewMode === 'mobile';
+  const loginBrand: BrandConfig = cloudBrandName
+    ? { ...state.brand, name: cloudBrandName }
+    : state.brand;
+  const hasAnyAccounts = cloudAuthSupported
+    ? cloudHasAccounts || cloudUsers.length > 0
+    : localAccounts.length > 0;
+
+  if (!session) {
+    return (
+      <ErrorBoundary onReset={() => setAuthError(null)}>
+        <ToastContainer toasts={toasts} />
+        <LoginView
+          brand={loginBrand}
+          hasAccounts={hasAnyAccounts}
+          isCheckingCloud={isCheckingCloudAuth}
+          isCloudConnected={isValidGasUrl(gasUrl)}
+          cloudAuthSupported={cloudAuthSupported}
+          gasUrl={gasUrl}
+          authError={authError}
+          onLogin={handleLogin}
+          onSetupFirstAdmin={handleSetupFirstAdmin}
+          onConnectGasUrl={handleConnectGasFromLogin}
+          onDisconnectGasUrl={handleClearGasUrl}
+        />
+      </ErrorBoundary>
+    );
+  }
+
+  const effectiveTab: TabId = canAccessTab(session.user.role, activeTab)
+    ? activeTab
+    : 'dashboard';
+  const isAdmin = session.user.role === 'admin';
+  const canCreatePO = session.user.role === 'admin' || session.user.role === 'kasir';
+  const directoryUsers: UserAccountPublic[] =
+    session.source === 'cloud'
+      ? cloudUsers.length > 0
+        ? cloudUsers
+        : [session.user]
+      : localAccounts.map(toPublicUser);
 
   return (
     <ErrorBoundary onReset={resetOpenModals}>
@@ -1043,12 +1455,14 @@ export default function App() {
         }`}
       >
         <Sidebar
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          activeTab={effectiveTab}
+          onSelectTab={handleSelectTab}
           brand={state.brand}
+          currentUser={session.user}
           unpaidCount={unpaidPOCount}
-          onOpenBrandModal={() => setBrandModalOpen(true)}
+          onOpenBrandModal={handleOpenBrandModalGuarded}
           onExportBackup={handleExportBackup}
+          onLogout={handleLogout}
           isCloudConnected={isValidGasUrl(gasUrl)}
           syncStatus={syncStatus}
           onPullCloud={() => void handlePullFromCloud()}
@@ -1062,29 +1476,36 @@ export default function App() {
           }`}
         >
           <Header
-            activeTab={activeTab}
+            activeTab={effectiveTab}
             brand={state.brand}
             viewMode={viewMode}
+            currentUser={session.user}
+            canEditBrand={isAdmin}
+            canCreatePO={canCreatePO}
             onChangeViewMode={handleChangeViewMode}
-            onOpenBrandModal={() => setBrandModalOpen(true)}
+            onOpenBrandModal={handleOpenBrandModalGuarded}
             onOpenPOModal={() => {
+              if (!canCreatePO) return;
               setEditingPO(null);
               setPOModalOpen(true);
             }}
+            onOpenAccounts={() => handleSelectTab('accounts')}
+            onLogout={handleLogout}
           />
 
           <main className="flex-1 p-3 sm:p-6 space-y-3.5 sm:space-y-5 max-w-7xl w-full mx-auto">
-            <ErrorBoundary resetKey={activeTab}>
-            {activeTab === 'dashboard' && (
+            <ErrorBoundary resetKey={effectiveTab}>
+            {effectiveTab === 'dashboard' && (
               <DashboardView
                 state={state}
+                userRole={session.user.role}
                 isMobileMode={isMobileMode}
-                onNavigate={setActiveTab}
-                onOpenBrandModal={() => setBrandModalOpen(true)}
+                onNavigate={handleSelectTab}
+                onOpenBrandModal={handleOpenBrandModalGuarded}
               />
             )}
 
-            {activeTab === 'pos' && (
+            {effectiveTab === 'pos' && (
               <POSView
                 products={state.products}
                 sales={state.sales}
@@ -1113,7 +1534,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'preorder' && (
+            {effectiveTab === 'preorder' && (
               <PreOrderView
                 preorders={state.preorders}
                 productions={state.productions}
@@ -1128,6 +1549,10 @@ export default function App() {
                 }}
                 onUpdateStatus={handleUpdatePOStatus}
                 onProducePO={(poId) => {
+                  if (!canAccessTab(session.user.role, 'production')) {
+                    notify('Menu Produksi khusus untuk peran Produksi atau Owner.', 'info');
+                    return;
+                  }
                   setPreselectedProductionPoId(poId);
                   setActiveTab('production');
                 }}
@@ -1137,7 +1562,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'settlement' && (
+            {effectiveTab === 'settlement' && (
               <SettlementView
                 preorders={state.preorders}
                 isMobileMode={isMobileMode}
@@ -1146,7 +1571,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'production' && (
+            {effectiveTab === 'production' && (
               <ProductionView
                 products={state.products}
                 ingredients={state.ingredients}
@@ -1163,7 +1588,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'products' && (
+            {effectiveTab === 'products' && (
               <ProductsView
                 products={state.products}
                 isMobileMode={isMobileMode}
@@ -1176,7 +1601,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'ingredients' && (
+            {effectiveTab === 'ingredients' && (
               <IngredientsView
                 ingredients={state.ingredients}
                 purchases={state.purchases}
@@ -1190,7 +1615,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'cashflow' && (
+            {effectiveTab === 'cashflow' && (
               <CashflowView
                 cashflow={state.cashflow}
                 isMobileMode={isMobileMode}
@@ -1203,7 +1628,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'assets' && (
+            {effectiveTab === 'assets' && (
               <AssetsView
                 assets={state.assets}
                 isMobileMode={isMobileMode}
@@ -1220,7 +1645,23 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'appscript' && (
+            {effectiveTab === 'accounts' && (
+              <AccountsView
+                session={session}
+                users={directoryUsers}
+                isCloudConnected={isValidGasUrl(gasUrl)}
+                cloudAuthSupported={cloudAuthSupported}
+                isMobileMode={isMobileMode}
+                onCreateUser={handleCreateUser}
+                onUpdateUser={handleUpdateUser}
+                onDeleteUser={handleDeleteUser}
+                onChangeOwnPassword={handleChangeOwnPassword}
+                onLogout={handleLogout}
+                onNavigateToAppsScript={() => handleSelectTab('appscript')}
+              />
+            )}
+
+            {effectiveTab === 'appscript' && (
               <AppsScriptView
                 gasUrl={gasUrl}
                 autoSync={autoSync}
@@ -1237,7 +1678,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'backup' && (
+            {effectiveTab === 'backup' && (
               <DataBackupView
                 state={state}
                 isMobileMode={isMobileMode}
@@ -1265,10 +1706,12 @@ export default function App() {
         </div>
 
         <MobileBottomNav
-          activeTab={activeTab}
+          activeTab={effectiveTab}
+          currentUser={session.user}
           unpaidCount={unpaidPOCount}
-          onSelectTab={setActiveTab}
-          onOpenBrandModal={() => setBrandModalOpen(true)}
+          onSelectTab={handleSelectTab}
+          onOpenBrandModal={handleOpenBrandModalGuarded}
+          onLogout={handleLogout}
           isCloudConnected={isValidGasUrl(gasUrl)}
           syncStatus={syncStatus}
           isMobileMode={isMobileMode}

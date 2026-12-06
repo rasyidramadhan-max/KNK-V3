@@ -322,7 +322,7 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
             <div className="min-w-0">
               <h3 className="font-bold text-stone-900 text-sm">Kode Backend Apps Script (Code.gs)</h3>
               <p className="text-[11px] text-stone-500">
-                Salin ke Google Spreadsheet agar dapat menyimpan 9 tab tabel ERP
+                Salin ke Google Spreadsheet agar dapat menyimpan 10 tab tabel ERP &amp; akun login
               </p>
             </div>
           </div>
@@ -350,7 +350,7 @@ export const AppsScriptView: React.FC<AppsScriptViewProps> = ({
         <div className="rounded-xl border border-stone-800 bg-stone-950 overflow-hidden">
           <div className="px-3 py-2 bg-stone-900 border-b border-stone-800 flex items-center justify-between gap-3 text-[11px] text-stone-400">
             <span className="font-mono shrink-0 text-stone-200">gas/Code.gs</span>
-            <span className="truncate">9 Sheets: Profil, Produk, BahanBaku, NotaPembelian, Produksi, PreOrder, TransaksiPOS, ArusKas, Aset</span>
+            <span className="truncate">10 Sheets: Profil, Produk, BahanBaku, NotaPembelian, Produksi, PreOrder, TransaksiPOS, ArusKas, Aset, AkunPengguna</span>
           </div>
           <pre className="p-3 text-[11px] font-mono text-stone-200 overflow-x-auto max-h-72 leading-relaxed">
             {APPS_SCRIPT_CODE}
