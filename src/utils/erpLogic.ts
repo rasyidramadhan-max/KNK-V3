@@ -2,17 +2,98 @@ import type {
   AppState,
   Asset,
   BOMItem,
+  BrandConfig,
   CashflowEntry,
   Ingredient,
   MaterialUsed,
   OrderLineItem,
+  POPayment,
   PreOrder,
   Product,
   ProductionBatch,
   PurchaseItem,
   PurchaseNota,
+  ReceiptTemplateConfig,
   Sale,
 } from '../types/erp';
+
+export function safeParseArray<T>(val: unknown): T[] {
+  if (Array.isArray(val)) return val as T[];
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) return parsed as T[];
+      if (typeof parsed === 'string') {
+        const inner: unknown = JSON.parse(parsed);
+        if (Array.isArray(inner)) return inner as T[];
+      }
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function safeText(val: unknown, fallback = ''): string {
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  if (val instanceof Date && !Number.isNaN(val.getTime())) return val.toISOString();
+  return fallback;
+}
+
+export function normalizePOPayments(rawPayments: unknown, fallbackDate = ''): POPayment[] {
+  const arr = safeParseArray<unknown>(rawPayments);
+  const out: POPayment[] = [];
+  for (const entry of arr) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const rawAmount = Number(obj.amount);
+    out.push({
+      date: safeText(obj.date, fallbackDate),
+      amount: Number.isFinite(rawAmount) ? rawAmount : 0,
+      method: typeof obj.method === 'string' && obj.method ? obj.method : 'Transfer',
+      type: typeof obj.type === 'string' && obj.type ? obj.type : 'Pembayaran',
+    });
+  }
+  return out;
+}
+
+export function sanitizePreOrderRecord(po: Partial<PreOrder> | null | undefined): PreOrder | null {
+  if (!po || typeof po !== 'object') return null;
+  const subtotal = Number(po.subtotal) || 0;
+  const discount = Number(po.discount) || 0;
+  const total = Number(po.total) || 0;
+  const orderDate = safeText(po.orderDate, '');
+  const items = safeParseArray<OrderLineItem>(po.items)
+    .filter((it) => it && typeof it === 'object')
+    .map((it) => ({
+      id: safeText(it.id, ''),
+      name: safeText(it.name, 'Produk') || 'Produk',
+      price: Number(it.price) || 0,
+      qty: Number(it.qty) || 0,
+    }));
+
+  return {
+    id: safeText(po.id, ''),
+    orderDate,
+    dueDate: safeText(po.dueDate, '-') || '-',
+    customer: safeText(po.customer, 'Pelanggan') || 'Pelanggan',
+    phone: safeText(po.phone, ''),
+    status: typeof po.status === 'string' && po.status ? po.status : 'Menunggu',
+    subtotal,
+    discount,
+    shippingFee: resolveShippingFee(subtotal, discount, total, po.shippingFee),
+    total,
+    paidAmount: Number(po.paidAmount) || 0,
+    note: safeText(po.note, ''),
+    items,
+    payments: normalizePOPayments(po.payments, orderDate),
+    stockDeducted: po.stockDeducted ?? po.status === 'Selesai',
+    stockDeductedItems: po.stockDeductedItems,
+  };
+}
 
 export function calculateBOMCost(bom: BOMItem[] | undefined, ingredients: Ingredient[]): number {
   return (bom || []).reduce((acc, item) => {
@@ -1072,3 +1153,268 @@ export function buildAssetsCSV(assets: Asset[]): string {
   ]);
   return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
 }
+
+export interface BackupBundle {
+  version: number;
+  exportedAt: string;
+  appName: string;
+  state: AppState;
+  receiptTemplate?: Partial<ReceiptTemplateConfig>;
+  printFormat?: '58mm' | '80mm' | 'a4';
+}
+
+export function buildBackupFilename(date = new Date()): string {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `kin-krust-backup-${yyyy}-${mm}-${dd}.json`;
+}
+
+export function createBackupBundle(params: {
+  state: AppState;
+  receiptTemplate?: Partial<ReceiptTemplateConfig>;
+  printFormat?: string | null;
+  exportedAt?: string;
+}): BackupBundle {
+  const fmt =
+    params.printFormat === '58mm' ||
+    params.printFormat === '80mm' ||
+    params.printFormat === 'a4'
+      ? params.printFormat
+      : undefined;
+  return {
+    version: 1,
+    exportedAt: params.exportedAt || new Date().toISOString(),
+    appName: 'Kin & Krust App',
+    state: params.state,
+    ...(params.receiptTemplate ? { receiptTemplate: params.receiptTemplate } : {}),
+    ...(fmt ? { printFormat: fmt } : {}),
+  };
+}
+
+export function parseBackupPayload(
+  rawText: string,
+  defaults: AppState
+):
+  | {
+      ok: true;
+      state: AppState;
+      receiptTemplate?: Partial<ReceiptTemplateConfig>;
+      printFormat?: '58mm' | '80mm' | 'a4';
+      exportedAt?: string;
+      counts: {
+        products: number;
+        ingredients: number;
+        preorders: number;
+        sales: number;
+        cashflow: number;
+        assets: number;
+      };
+    }
+  | { ok: false; error: string } {
+  if (!rawText || !rawText.trim()) {
+    return { ok: false, error: 'File backup kosong.' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: 'Format file bukan JSON yang valid.' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Struktur file backup tidak dikenali.' };
+  }
+
+  const root = parsed as Record<string, unknown>;
+  const candidateState =
+    root.state && typeof root.state === 'object' && !Array.isArray(root.state)
+      ? (root.state as Partial<AppState>)
+      : (root as Partial<AppState>);
+
+  const recognizedKeys: Array<keyof AppState> = [
+    'brand',
+    'products',
+    'ingredients',
+    'purchases',
+    'productions',
+    'preorders',
+    'sales',
+    'cashflow',
+    'assets',
+  ];
+  const hasRecognizedSection = recognizedKeys.some((k) => k in candidateState);
+  if (!hasRecognizedSection) {
+    return {
+      ok: false,
+      error: 'File JSON ini tidak berisi data aplikasi Kin & Krust App.',
+    };
+  }
+
+  const rawBrand =
+    candidateState.brand && typeof candidateState.brand === 'object'
+      ? (candidateState.brand as Partial<BrandConfig>)
+      : {};
+  const rawBrandName = safeText(rawBrand.name, '');
+  const brand: BrandConfig = {
+    name:
+      !rawBrandName || rawBrandName === 'BakeFlow Artisan Bakery'
+        ? defaults.brand.name
+        : rawBrandName,
+    subtitle: safeText(rawBrand.subtitle, '') || defaults.brand.subtitle,
+    address: safeText(rawBrand.address, '') || defaults.brand.address,
+    logo: safeText(rawBrand.logo, '') || defaults.brand.logo,
+  };
+
+  const rawProducts = Array.isArray(candidateState.products)
+    ? candidateState.products
+    : defaults.products;
+  const products: Product[] = rawProducts
+    .filter((p): p is Product => Boolean(p && typeof p === 'object'))
+    .map((p) => ({
+      id: safeText(p.id, `PRD-${Math.random().toString(36).slice(2, 6)}`),
+      image: safeText(p.image, ''),
+      name: safeText(p.name, 'Produk') || 'Produk',
+      category: safeText(p.category, 'Roti') || 'Roti',
+      cost: Number(p.cost) || 0,
+      price: Number(p.price) || 0,
+      stock: Number(p.stock) || 0,
+      bom: safeParseArray<BOMItem>(p.bom),
+    }));
+
+  const ingredients: Ingredient[] = (
+    Array.isArray(candidateState.ingredients)
+      ? candidateState.ingredients
+      : defaults.ingredients
+  )
+    .filter((i): i is Ingredient => Boolean(i && typeof i === 'object'))
+    .map((i) => ({
+      id: safeText(i.id, ''),
+      name: safeText(i.name, 'Bahan'),
+      unit: safeText(i.unit, 'gr'),
+      stock: Number(i.stock) || 0,
+      minStock: Number(i.minStock) || 0,
+      costPerUnit: Number(i.costPerUnit) || 0,
+    }));
+
+  const purchases: PurchaseNota[] = (
+    Array.isArray(candidateState.purchases) ? candidateState.purchases : []
+  )
+    .filter((n): n is PurchaseNota => Boolean(n && typeof n === 'object'))
+    .map((n) => ({
+      id: safeText(n.id, ''),
+      date: safeText(n.date, ''),
+      supplier: safeText(n.supplier, ''),
+      extraFee: Number(n.extraFee) || 0,
+      total: Number(n.total) || 0,
+      items: safeParseArray<PurchaseItem>(n.items),
+    }));
+
+  const productions: ProductionBatch[] = (
+    Array.isArray(candidateState.productions) ? candidateState.productions : []
+  )
+    .filter((b): b is ProductionBatch => Boolean(b && typeof b === 'object'))
+    .map((b) => ({
+      id: safeText(b.id, ''),
+      date: safeText(b.date, ''),
+      productId: safeText(b.productId, ''),
+      productName: safeText(b.productName, ''),
+      poId: safeText(b.poId, ''),
+      qty: Number(b.qty) || 0,
+      totalCost: Number(b.totalCost) || 0,
+      note: safeText(b.note, ''),
+      materialsUsed: safeParseArray<MaterialUsed>(b.materialsUsed),
+    }));
+
+  const preorders: PreOrder[] = (
+    Array.isArray(candidateState.preorders) ? candidateState.preorders : []
+  )
+    .map((po) => sanitizePreOrderRecord(po))
+    .filter((po): po is PreOrder => po !== null);
+
+  const sales: Sale[] = (Array.isArray(candidateState.sales) ? candidateState.sales : [])
+    .filter((s): s is Sale => Boolean(s && typeof s === 'object'))
+    .map((s) => {
+      const subtotal = Number(s.subtotal) || 0;
+      const discount = Number(s.discount) || 0;
+      const total = Number(s.total) || 0;
+      return {
+        id: safeText(s.id, ''),
+        date: safeText(s.date, ''),
+        customer: safeText(s.customer, 'Pelanggan Umum') || 'Pelanggan Umum',
+        payment: safeText(s.payment, 'Tunai') || 'Tunai',
+        subtotal,
+        discount,
+        shippingFee: resolveShippingFee(subtotal, discount, total, s.shippingFee),
+        total,
+        items: safeParseArray<OrderLineItem>(s.items),
+      };
+    });
+
+  const cashflow: CashflowEntry[] = (
+    Array.isArray(candidateState.cashflow) ? candidateState.cashflow : []
+  )
+    .filter((c): c is CashflowEntry => Boolean(c && typeof c === 'object'))
+    .map((c) => ({
+      id: safeText(c.id, ''),
+      date: safeText(c.date, ''),
+      type: c.type === 'keluar' ? 'keluar' : 'masuk',
+      category: safeText(c.category, 'Lainnya') || 'Lainnya',
+      note: safeText(c.note, ''),
+      amount: Number(c.amount) || 0,
+    }));
+
+  const assets: Asset[] = (
+    Array.isArray(candidateState.assets) ? candidateState.assets : defaults.assets
+  )
+    .filter((a): a is Asset => Boolean(a && typeof a === 'object'))
+    .map((a) => ({
+      id: safeText(a.id, ''),
+      name: safeText(a.name, 'Aset') || 'Aset',
+      category: safeText(a.category, 'Lainnya') || 'Lainnya',
+      qty: Number(a.qty) || 0,
+      price: Number(a.price) || 0,
+      purchaseDate: safeText(a.purchaseDate, ''),
+      condition: safeText(a.condition, 'Baik') || 'Baik',
+      location: safeText(a.location, ''),
+    }));
+
+  const rawTpl = root.receiptTemplate;
+  const receiptTemplate =
+    rawTpl && typeof rawTpl === 'object' && !Array.isArray(rawTpl)
+      ? (rawTpl as Partial<ReceiptTemplateConfig>)
+      : undefined;
+
+  const printFormat =
+    root.printFormat === '58mm' || root.printFormat === '80mm' || root.printFormat === 'a4'
+      ? root.printFormat
+      : undefined;
+
+  const nextState: AppState = {
+    brand,
+    products,
+    ingredients,
+    purchases,
+    productions,
+    preorders,
+    sales,
+    cashflow,
+    assets,
+  };
+
+  return {
+    ok: true,
+    state: nextState,
+    ...(receiptTemplate ? { receiptTemplate } : {}),
+    ...(printFormat ? { printFormat } : {}),
+    ...(typeof root.exportedAt === 'string' ? { exportedAt: root.exportedAt } : {}),
+    counts: {
+      products: products.length,
+      ingredients: ingredients.length,
+      preorders: preorders.length,
+      sales: sales.length,
+      cashflow: cashflow.length,
+      assets: assets.length,
+    },
+  };
+}
+

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { AppState } from '../types/erp';
+import type { AppState, PreOrder } from '../types/erp';
 import {
   aggregateMultiplePOItems,
   applyPOPayment,
   applyPOStatusChange,
   applyPurchaseNota,
   buildAssetsCSV,
+  buildBackupFilename,
   buildCashflowCSV,
   calculateBOMCost,
   calculateCartTotals,
@@ -15,13 +16,19 @@ import {
   computeAssetMetrics,
   computeDashboardMetrics,
   computeProfitLossMetrics,
+  createBackupBundle,
   executeProductionBatch,
   isDividendCategory,
+  normalizePOPayments,
+  parseBackupPayload,
   parsePOIds,
   resolveShippingFee,
   rollbackProductionBatch,
+  safeParseArray,
+  sanitizePreOrderRecord,
   updateExistingPO,
 } from './erpLogic';
+import { formatDate } from './format';
 
 function createFixtureState(): AppState {
   return {
@@ -517,5 +524,104 @@ test('updateExistingPO updates items, ongkir, payment delta cashflow, and reconc
   assert.equal(editedAfterFinish.nextState.cashflow[0].type, 'keluar');
   assert.equal(editedAfterFinish.nextState.cashflow[0].amount, 48000);
 });
+
+test('safeParseArray, normalizePOPayments, sanitizePreOrderRecord, and formatDate guard against malformed data', () => {
+  assert.deepEqual(safeParseArray('[]'), []);
+  assert.deepEqual(safeParseArray('"[{\\"amount\\":50000}]"'), [{ amount: 50000 }]);
+  assert.deepEqual(safeParseArray({ broken: true }), []);
+  assert.deepEqual(safeParseArray('not-json'), []);
+
+  const normalizedPayments = normalizePOPayments(
+    [null, { date: { weird: 1 }, amount: '25000', method: '', type: '' }],
+    '2026-12-01T08:00:00.000Z'
+  );
+  assert.equal(normalizedPayments.length, 1);
+  assert.equal(normalizedPayments[0].amount, 25000);
+  assert.equal(normalizedPayments[0].method, 'Transfer');
+  assert.equal(normalizedPayments[0].type, 'Pembayaran');
+  assert.equal(normalizedPayments[0].date, '2026-12-01T08:00:00.000Z');
+
+  const sanitized = sanitizePreOrderRecord({
+    id: 'PO-CORRUPT',
+    orderDate: '2026-12-01T08:00:00.000Z',
+    dueDate: '2026-12-04',
+    customer: 'Ani',
+    phone: '0812',
+    subtotal: 50000,
+    discount: 0,
+    total: 60000,
+    paidAmount: 20000,
+    items: '[{"id":"PRD-01","name":"Roti","price":25000,"qty":2}]' as unknown as PreOrder['items'],
+    payments: '{"bad":true}' as unknown as PreOrder['payments'],
+  });
+  assert.ok(sanitized);
+  assert.equal(Array.isArray(sanitized?.items), true);
+  assert.equal(sanitized?.items.length, 1);
+  assert.equal(Array.isArray(sanitized?.payments), true);
+  assert.equal(sanitized?.payments.length, 0);
+  assert.equal(sanitized?.shippingFee, 10000);
+
+  // formatDate always returns string, never an object or "[object Object]"
+  assert.equal(formatDate({} as unknown as string), '-');
+  assert.equal(formatDate(null as unknown as string), '-');
+  assert.equal(formatDate(undefined as unknown as string), '-');
+  assert.ok(formatDate('2026-12-01T08:00:00.000Z').length > 0);
+});
+
+test('createBackupBundle and parseBackupPayload export, validate, and sanitize restore files', () => {
+  const defaults = createFixtureState();
+  assert.equal(buildBackupFilename(new Date('2026-12-06T12:00:00Z')), 'kin-krust-backup-2026-12-06.json');
+
+  const bundle = createBackupBundle({
+    state: defaults,
+    receiptTemplate: { storeName: 'Kin & Krust Bakery', showQris: true, qrisPayload: '000201' },
+    printFormat: '58mm',
+    exportedAt: '2026-12-06T12:00:00.000Z',
+  });
+  assert.equal(bundle.version, 1);
+  assert.equal(bundle.printFormat, '58mm');
+
+  const parsed = parseBackupPayload(JSON.stringify(bundle), defaults);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.equal(parsed.counts.products, 1);
+  assert.equal(parsed.counts.preorders, 1);
+  assert.equal(parsed.printFormat, '58mm');
+  assert.equal(parsed.receiptTemplate?.qrisPayload, '000201');
+  assert.equal(parsed.state.preorders[0].id, 'PO-101');
+
+  // Rejects invalid / unrelated JSON cleanly
+  assert.equal(parseBackupPayload('', defaults).ok, false);
+  assert.equal(parseBackupPayload('{broken', defaults).ok, false);
+  assert.equal(parseBackupPayload('{"hello":"world"}', defaults).ok, false);
+
+  // Sanitizes corrupted payments inside restored backup
+  const dirtyRaw = JSON.stringify({
+    preorders: [
+      {
+        id: 'PO-RESTORE',
+        orderDate: {},
+        dueDate: '2026-12-09',
+        customer: 'Sari',
+        phone: '0811',
+        status: 'Menunggu',
+        subtotal: 50000,
+        discount: 0,
+        total: 60000,
+        paidAmount: 20000,
+        items: '[{"id":"PRD-01","name":"Roti","price":25000,"qty":2}]',
+        payments: 'not-array',
+      },
+    ],
+  });
+  const cleaned = parseBackupPayload(dirtyRaw, defaults);
+  assert.equal(cleaned.ok, true);
+  if (!cleaned.ok) return;
+  assert.equal(cleaned.state.preorders[0].payments.length, 0);
+  assert.equal(cleaned.state.preorders[0].items.length, 1);
+  assert.equal(cleaned.state.preorders[0].shippingFee, 10000);
+});
+
+
 
 

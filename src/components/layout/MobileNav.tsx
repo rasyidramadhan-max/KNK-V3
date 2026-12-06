@@ -19,7 +19,6 @@ import type { TabId } from '../../types/erp';
 interface MobileBottomNavProps {
   activeTab: TabId;
   unpaidCount: number;
-  hasGasUrl: boolean;
   onSelectTab: (tab: TabId) => void;
   onOpenBrandModal: () => void;
   isMobileMode: boolean;
@@ -47,13 +46,12 @@ const MORE_MENU_TABS: Array<{
   { id: 'ingredients', label: 'Bahan & Nota', subtitle: 'Stok dapur & belanja', icon: ReceiptText },
   { id: 'cashflow', label: 'Arus Kas', subtitle: 'Masuk, keluar & CSV', icon: Wallet },
   { id: 'assets', label: 'Aset & Alat', subtitle: 'Inventaris peralatan', icon: Building2 },
-  { id: 'appscript', label: 'Google Sheets', subtitle: 'Sync cloud & HP', icon: Database },
+  { id: 'backup', label: 'Backup & Data', subtitle: 'Simpan & pulihkan JSON', icon: Database },
 ];
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
   unpaidCount,
-  hasGasUrl,
   onSelectTab,
   onOpenBrandModal,
   isMobileMode,
@@ -79,7 +77,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <div>
                 <h3 className="font-bold text-stone-900 text-sm">Semua Menu ERP</h3>
                 <p className="text-[11px] text-stone-500">
-                  Mode: {hasGasUrl ? 'Cloud Sheets aktif' : 'Lokal Browser'}
+                  Mode: Lokal Browser (Siap Offline)
                 </p>
               </div>
               <button

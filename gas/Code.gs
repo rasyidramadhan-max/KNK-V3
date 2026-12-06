@@ -28,6 +28,17 @@ function safeCell(val) {
   return s.length > 49000 ? "" : s;
 }
 
+function parseJsonArray(raw) {
+  try {
+    if (!raw) return [];
+    var v = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (typeof v === "string") v = JSON.parse(v);
+    return Array.isArray(v) ? v : [];
+  } catch (e) {
+    return [];
+  }
+}
+
 function readTable(sheet, mapper) {
   var rows = sheet.getDataRange().getValues();
   if (rows.length <= 1) return [];
@@ -55,30 +66,30 @@ function doGet(e) {
     var data = {
       brand: profilRows.length > 0 ? profilRows[0] : null,
       products: readTable(ss.getSheetByName("Produk"), function(r) {
-        return { id: String(r[0]), image: r[1], name: r[2], category: r[3], cost: Number(r[4]), price: Number(r[5]), stock: Number(r[6]), bom: JSON.parse(r[7] || "[]") };
+        return { id: String(r[0]), image: r[1], name: r[2], category: r[3], cost: Number(r[4]), price: Number(r[5]), stock: Number(r[6]), bom: parseJsonArray(r[7]) };
       }),
       ingredients: readTable(ss.getSheetByName("BahanBaku"), function(r) {
         return { id: String(r[0]), name: r[1], unit: r[2], stock: Number(r[3]), minStock: Number(r[4]), costPerUnit: Number(r[5]) };
       }),
       purchases: readTable(ss.getSheetByName("NotaPembelian"), function(r) {
-        return { id: String(r[0]), date: r[1], supplier: r[2], extraFee: Number(r[3]), total: Number(r[4]), items: JSON.parse(r[5] || "[]") };
+        return { id: String(r[0]), date: r[1], supplier: r[2], extraFee: Number(r[3]), total: Number(r[4]), items: parseJsonArray(r[5]) };
       }),
       productions: readTable(ss.getSheetByName("Produksi"), function(r) {
-        return { id: String(r[0]), date: r[1], productId: String(r[2]), productName: r[3], qty: Number(r[4]), totalCost: Number(r[5]), poId: String(r[6] || ""), note: r[7], materialsUsed: JSON.parse(r[8] || "[]") };
+        return { id: String(r[0]), date: r[1], productId: String(r[2]), productName: r[3], qty: Number(r[4]), totalCost: Number(r[5]), poId: String(r[6] || ""), note: r[7], materialsUsed: parseJsonArray(r[8]) };
       }),
       preorders: readTable(ss.getSheetByName("PreOrder"), function(r) {
         var sub = Number(r[6]);
         var disc = Number(r[7]);
         var tot = Number(r[8]);
         var ong = r.length > 13 && r[13] !== "" && r[13] !== null ? Number(r[13]) : Math.max(0, tot - Math.max(0, sub - disc));
-        return { id: String(r[0]), orderDate: r[1], dueDate: r[2], customer: r[3], phone: String(r[4]), status: r[5], subtotal: sub, discount: disc, shippingFee: ong, total: tot, paidAmount: Number(r[9]), note: r[10], items: JSON.parse(r[11] || "[]"), payments: JSON.parse(r[12] || "[]") };
+        return { id: String(r[0]), orderDate: r[1], dueDate: r[2], customer: r[3], phone: String(r[4]), status: r[5], subtotal: sub, discount: disc, shippingFee: ong, total: tot, paidAmount: Number(r[9]), note: r[10], items: parseJsonArray(r[11]), payments: parseJsonArray(r[12]) };
       }),
       sales: readTable(ss.getSheetByName("TransaksiPOS"), function(r) {
         var sub = Number(r[4]);
         var disc = Number(r[5]);
         var tot = Number(r[6]);
         var ong = r.length > 8 && r[8] !== "" && r[8] !== null ? Number(r[8]) : Math.max(0, tot - Math.max(0, sub - disc));
-        return { id: String(r[0]), date: r[1], customer: r[2], payment: r[3], subtotal: sub, discount: disc, shippingFee: ong, total: tot, items: JSON.parse(r[7] || "[]") };
+        return { id: String(r[0]), date: r[1], customer: r[2], payment: r[3], subtotal: sub, discount: disc, shippingFee: ong, total: tot, items: parseJsonArray(r[7]) };
       }),
       cashflow: readTable(ss.getSheetByName("ArusKas"), function(r) {
         return { id: String(r[0]), date: r[1], type: r[2], category: r[3], note: r[4], amount: Number(r[5]) };

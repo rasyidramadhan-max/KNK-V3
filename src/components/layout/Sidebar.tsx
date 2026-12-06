@@ -1,17 +1,17 @@
 import React from 'react';
 import {
-  ArrowDownToLine,
-  ArrowUpFromLine,
   Building2,
   CalendarDays,
   CreditCard,
   Database,
+  Download,
   Flame,
   LayoutGrid,
   Package,
   Pencil,
   ReceiptText,
   ShoppingCart,
+  Upload,
   Wallet,
 } from 'lucide-react';
 import type { BrandConfig, TabId } from '../../types/erp';
@@ -22,10 +22,8 @@ interface SidebarProps {
   onSelectTab: (tab: TabId) => void;
   brand: BrandConfig;
   unpaidCount: number;
-  hasGasUrl: boolean;
-  isSyncing: boolean;
   onOpenBrandModal: () => void;
-  onSyncNow: (mode: 'push' | 'pull') => void;
+  onExportBackup: () => void;
   isMobileMode: boolean;
 }
 
@@ -46,10 +44,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTab,
   brand,
   unpaidCount,
-  hasGasUrl,
-  isSyncing,
   onOpenBrandModal,
-  onSyncNow,
+  onExportBackup,
   isMobileMode,
 }) => {
   if (isMobileMode) return null;
@@ -128,50 +124,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="pt-3 mt-3 border-t border-stone-800">
           <button
             type="button"
-            onClick={() => onSelectTab('appscript')}
-            aria-current={activeTab === 'appscript' ? 'page' : undefined}
+            onClick={() => onSelectTab('backup')}
+            aria-current={activeTab === 'backup' ? 'page' : undefined}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
-              activeTab === 'appscript'
+              activeTab === 'backup'
                 ? 'bg-bakery-600 text-white shadow-sm'
                 : 'text-stone-300 hover:bg-stone-800 hover:text-white'
             }`}
           >
             <Database className="w-4 h-4 shrink-0" />
-            <span className="truncate">Apps Script & Sheets</span>
+            <span className="truncate">Backup &amp; Data</span>
           </button>
         </div>
       </nav>
 
-      {/* Sync Footer */}
+      {/* Local Storage & Backup Footer */}
       <div className="p-4 border-t border-stone-800 bg-stone-950/50 space-y-2.5">
         <div className="flex items-center justify-between text-xs">
           <span className="text-stone-400">Penyimpanan</span>
-          <span
-            className={`font-semibold ${
-              hasGasUrl ? 'text-emerald-400' : 'text-amber-300'
-            }`}
-          >
-            {hasGasUrl ? 'Cloud Sheets' : 'Lokal Browser'}
-          </span>
+          <span className="font-semibold text-emerald-400">Lokal (Offline)</span>
         </div>
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => onSyncNow('pull')}
-            disabled={isSyncing}
-            className="py-2 px-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 disabled:opacity-60 text-xs font-semibold text-stone-200 transition flex items-center justify-center gap-1.5"
+            onClick={onExportBackup}
+            className="py-2 px-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-xs font-semibold text-stone-200 transition flex items-center justify-center gap-1.5"
           >
-            <ArrowDownToLine className={`w-3.5 h-3.5 ${isSyncing ? 'animate-pulse' : ''}`} />
-            <span>Tarik</span>
+            <Download className="w-3.5 h-3.5" />
+            <span>Backup</span>
           </button>
           <button
             type="button"
-            onClick={() => onSyncNow('push')}
-            disabled={isSyncing}
-            className="py-2 px-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 disabled:opacity-60 text-xs font-semibold text-stone-200 transition flex items-center justify-center gap-1.5"
+            onClick={() => onSelectTab('backup')}
+            className="py-2 px-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-xs font-semibold text-stone-200 transition flex items-center justify-center gap-1.5"
           >
-            <ArrowUpFromLine className={`w-3.5 h-3.5 ${isSyncing ? 'animate-pulse' : ''}`} />
-            <span>Kirim</span>
+            <Upload className="w-3.5 h-3.5" />
+            <span>Pulihkan</span>
           </button>
         </div>
       </div>

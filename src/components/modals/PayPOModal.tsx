@@ -71,7 +71,7 @@ export const PayPOModal: React.FC<PayPOModalProps> = ({ po, onClose, onSubmit })
               id="pay-po-amount"
               type="number"
               min="1"
-              max={remaining}
+              max={Math.max(1, remaining)}
               required
               value={amount}
               onChange={(e) => setAmount(e.target.value)}

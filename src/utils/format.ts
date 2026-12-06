@@ -2,10 +2,23 @@ export function formatRupiah(num: number | string | undefined): string {
   return 'Rp ' + Math.round(Number(num) || 0).toLocaleString('id-ID');
 }
 
-export function formatDate(iso: string | undefined): string {
-  if (!iso) return '-';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
+export function formatDate(iso: string | number | Date | undefined | null): string {
+  if (iso === undefined || iso === null || iso === '') return '-';
+  if (iso instanceof Date) {
+    if (Number.isNaN(iso.getTime())) return '-';
+    return iso.toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  if (typeof iso === 'object') return '-';
+  const str = typeof iso === 'string' ? iso : String(iso);
+  if (!str || str === '[object Object]') return '-';
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return str;
   return d.toLocaleDateString('id-ID', {
     day: '2-digit',
     month: 'short',

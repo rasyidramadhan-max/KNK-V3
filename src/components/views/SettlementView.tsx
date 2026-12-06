@@ -1,6 +1,7 @@
 import React from 'react';
 import { Printer } from 'lucide-react';
 import type { PreOrder } from '../../types/erp';
+import { normalizePOPayments } from '../../utils/erpLogic';
 import { formatDate, formatRupiah } from '../../utils/format';
 
 interface SettlementViewProps {
@@ -10,29 +11,35 @@ interface SettlementViewProps {
   onPrintPO: (po: PreOrder) => void;
 }
 
+function safeTimeMs(dateStr: string): number {
+  const ms = new Date(dateStr).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 export const SettlementView: React.FC<SettlementViewProps> = ({
   preorders,
   isMobileMode,
   onOpenPayPO,
   onPrintPO,
 }) => {
-  const active = preorders.filter((p) => p.status !== 'Dibatalkan');
-  const unpaid = active.filter((p) => Number(p.total) - Number(p.paidAmount) > 0);
+  const safePreorders = Array.isArray(preorders) ? preorders.filter((p): p is PreOrder => Boolean(p && typeof p === 'object')) : [];
+  const active = safePreorders.filter((p) => p.status !== 'Dibatalkan');
+  const unpaid = active.filter((p) => (Number(p.total) || 0) - (Number(p.paidAmount) || 0) > 0);
   const totalRemaining = unpaid.reduce(
-    (sum, p) => sum + (Number(p.total) - Number(p.paidAmount)),
+    (sum, p) => sum + Math.max(0, (Number(p.total) || 0) - (Number(p.paidAmount) || 0)),
     0
   );
-  const totalPaid = active.reduce((sum, p) => sum + Number(p.paidAmount), 0);
+  const totalPaid = active.reduce((sum, p) => sum + (Number(p.paidAmount) || 0), 0);
 
-  const allPayments = preorders
+  const allPayments = safePreorders
     .flatMap((po) =>
-      (po.payments || []).map((pay) => ({
+      normalizePOPayments(po.payments, po.orderDate).map((pay) => ({
         ...pay,
-        poId: po.id,
-        customer: po.customer,
+        poId: String(po.id || '-'),
+        customer: String(po.customer || 'Pelanggan'),
       }))
     )
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    .sort((a, b) => safeTimeMs(b.date) - safeTimeMs(a.date));
 
   return (
     <div className="space-y-3.5 sm:space-y-5">
@@ -205,24 +212,33 @@ export const SettlementView: React.FC<SettlementViewProps> = ({
               Belum ada riwayat pembayaran PO.
             </p>
           ) : (
-            allPayments.map((p, idx) => (
-              <div
-                key={`${p.poId}-${p.date}-${idx}`}
-                className="px-4 py-2.5 flex items-center justify-between gap-2.5 tabular-nums"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-stone-900 truncate">
-                    {p.poId} — {p.customer}
-                  </p>
-                  <p className="text-[10px] text-stone-500">
-                    {p.type} ({p.method}) · {formatDate(p.date)}
-                  </p>
+            allPayments.map((p, idx) => {
+              const isNegative = Number(p.amount) < 0;
+              return (
+                <div
+                  key={`${p.poId}-${p.date}-${idx}`}
+                  className="px-4 py-2.5 flex items-center justify-between gap-2.5 tabular-nums"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-stone-900 truncate">
+                      {p.poId} — {p.customer}
+                    </p>
+                    <p className="text-[10px] text-stone-500">
+                      {p.type} ({p.method}) · {formatDate(p.date)}
+                    </p>
+                  </div>
+                  <span
+                    className={`text-xs font-extrabold shrink-0 ${
+                      isNegative ? 'text-rose-600' : 'text-emerald-700'
+                    }`}
+                  >
+                    {isNegative
+                      ? `-${formatRupiah(Math.abs(Number(p.amount)))}`
+                      : `+${formatRupiah(p.amount)}`}
+                  </span>
                 </div>
-                <span className="text-xs font-extrabold text-emerald-700 shrink-0">
-                  +{formatRupiah(p.amount)}
-                </span>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 
@@ -245,22 +261,31 @@ export const SettlementView: React.FC<SettlementViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                allPayments.map((p, idx) => (
-                  <tr key={`${p.poId}-${p.date}-${idx}`} className="hover:bg-stone-50">
-                    <td className="py-3 px-4 text-[11px] text-stone-500 whitespace-nowrap">
-                      {formatDate(p.date)}
-                    </td>
-                    <td className="py-3 px-4 text-xs font-bold text-stone-900">
-                      {p.poId} — {p.customer}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-stone-600">
-                      {p.type} ({p.method})
-                    </td>
-                    <td className="py-3 px-4 text-right text-xs font-extrabold text-emerald-700">
-                      +{formatRupiah(p.amount)}
-                    </td>
-                  </tr>
-                ))
+                allPayments.map((p, idx) => {
+                  const isNegative = Number(p.amount) < 0;
+                  return (
+                    <tr key={`${p.poId}-${p.date}-${idx}`} className="hover:bg-stone-50">
+                      <td className="py-3 px-4 text-[11px] text-stone-500 whitespace-nowrap">
+                        {formatDate(p.date)}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-bold text-stone-900">
+                        {p.poId} — {p.customer}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-stone-600">
+                        {p.type} ({p.method})
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-right text-xs font-extrabold ${
+                          isNegative ? 'text-rose-600' : 'text-emerald-700'
+                        }`}
+                      >
+                        {isNegative
+                          ? `-${formatRupiah(Math.abs(Number(p.amount)))}`
+                          : `+${formatRupiah(p.amount)}`}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

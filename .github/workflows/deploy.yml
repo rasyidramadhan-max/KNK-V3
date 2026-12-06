@@ -1,4 +1,4 @@
-name: Deploy BakeFlow to GitHub Pages
+name: Deploy Kin & Krust App to GitHub Pages
 
 on:
   push:
@@ -40,8 +40,6 @@ jobs:
           npm test
 
       - name: Build production bundle
-        env:
-          VITE_GAS_URL: ${{ vars.VITE_GAS_URL }}
         run: npm run build
 
       - name: Setup Pages

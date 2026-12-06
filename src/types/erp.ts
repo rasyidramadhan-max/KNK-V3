@@ -8,7 +8,7 @@ export type TabId =
   | 'ingredients'
   | 'cashflow'
   | 'assets'
-  | 'appscript';
+  | 'backup';
 
 export type ViewMode = 'desktop' | 'mobile';
 

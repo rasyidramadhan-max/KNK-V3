@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
 import { ToastContainer } from './components/common/ToastContainer';
 import { Header } from './components/layout/Header';
@@ -15,10 +16,10 @@ import { PreOrderModal, type PreOrderFormPayload } from './components/modals/Pre
 import { ProductModal } from './components/modals/ProductModal';
 import { PurchaseNotaModal } from './components/modals/PurchaseNotaModal';
 import { ReceiptModal } from './components/modals/ReceiptModal';
-import { AppsScriptView } from './components/views/AppsScriptView';
 import { AssetsView } from './components/views/AssetsView';
 import { CashflowView } from './components/views/CashflowView';
 import { DashboardView } from './components/views/DashboardView';
+import { DataBackupView } from './components/views/DataBackupView';
 import { IngredientsView } from './components/views/IngredientsView';
 import { POSView } from './components/views/POSView';
 import { PreOrderView } from './components/views/PreOrderView';
@@ -41,6 +42,7 @@ import type {
   Product,
   PurchaseItem,
   ReceiptData,
+  ReceiptTemplateConfig,
   TabId,
   ToastMessage,
   ViewMode,
@@ -50,23 +52,26 @@ import {
   applyPOStatusChange,
   applyPurchaseNota,
   buildAssetsCSV,
+  buildBackupFilename,
   buildCashflowCSV,
   calculateBOMCost,
   calculatePOTotals,
   checkoutCart,
+  createBackupBundle,
   executeProductionBatch,
+  parseBackupPayload,
   resolveShippingFee,
   rollbackProductionBatch,
+  safeParseArray,
+  sanitizePreOrderRecord,
   updateExistingPO,
 } from './utils/erpLogic';
-import { extractGasConfigFromSearch, isSheetPayloadEmpty } from './utils/cloudLink';
 import { downloadCSV, getProductFallbackImage } from './utils/format';
 
 const STORAGE_KEY = 'bakeflow_erp_v4_data';
-const GAS_URL_KEY = 'bakeflow_erp_gas_url';
-const GAS_AUTO_KEY = 'bakeflow_erp_gas_autosync';
 const VIEW_MODE_KEY = 'bakeflow_erp_view_mode';
-const ENV_GAS_URL = (import.meta.env.VITE_GAS_URL || '').trim();
+const RECEIPT_FORMAT_KEY = 'bakeflow_print_format';
+const RECEIPT_TEMPLATE_KEY = 'bakeflow_receipt_template';
 
 function sanitizeImage(url: string | undefined, fallback: string): string {
   if (!url || url.trim() === '' || url.includes('placehold.co')) {
@@ -81,12 +86,13 @@ function loadInitialState(): AppState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return def;
     const parsed = JSON.parse(raw) as Partial<AppState>;
-    const products = (parsed.products || def.products).map((p) => {
+    const rawProducts = Array.isArray(parsed.products) ? parsed.products : def.products;
+    const products = rawProducts.map((p) => {
       const seedMatch = def.products.find((d) => d.id === p.id);
       const fallback = seedMatch?.image || getProductFallbackImage(p.name, p.category);
       return {
         ...p,
-        bom: p.bom || [],
+        bom: safeParseArray<BOMItem>(p.bom),
         image: sanitizeImage(p.image, fallback),
       };
     });
@@ -105,24 +111,24 @@ function loadInitialState(): AppState {
       address: parsed.brand?.address || def.brand.address,
       logo: isOldDefaultLogo ? SEED_IMAGES.brandLogo : sanitizeImage(rawBrandLogo, SEED_IMAGES.brandLogo),
     };
-    const preorders = (parsed.preorders || []).map((po) => ({
-      ...po,
-      shippingFee: resolveShippingFee(po.subtotal, po.discount, po.total, po.shippingFee),
-    }));
-    const sales = (parsed.sales || []).map((s) => ({
+    const preorders = (Array.isArray(parsed.preorders) ? parsed.preorders : [])
+      .map((po) => sanitizePreOrderRecord(po))
+      .filter((po): po is PreOrder => po !== null);
+    const sales = (Array.isArray(parsed.sales) ? parsed.sales : []).map((s) => ({
       ...s,
+      items: safeParseArray<OrderLineItem>(s.items),
       shippingFee: resolveShippingFee(s.subtotal, s.discount, s.total, s.shippingFee),
     }));
     return {
       brand,
       products,
-      ingredients: parsed.ingredients || def.ingredients,
-      purchases: parsed.purchases || [],
-      productions: parsed.productions || [],
+      ingredients: Array.isArray(parsed.ingredients) ? parsed.ingredients : def.ingredients,
+      purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
+      productions: Array.isArray(parsed.productions) ? parsed.productions : [],
       preorders,
       sales,
-      cashflow: parsed.cashflow || [],
-      assets: parsed.assets || def.assets,
+      cashflow: Array.isArray(parsed.cashflow) ? parsed.cashflow : [],
+      assets: Array.isArray(parsed.assets) ? parsed.assets : def.assets,
     };
   } catch {
     return def;
@@ -145,51 +151,6 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>(loadInitialViewMode);
   const [cart, setCart] = useState<OrderLineItem[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-
-  // Google Apps Script settings (priority: ?gas= share link -> localStorage -> VITE_GAS_URL)
-  const [initialGasMeta] = useState<{
-    url: string;
-    autoSync: boolean;
-    fromShareLink: boolean;
-  }>(() => {
-    if (typeof window !== 'undefined') {
-      const fromUrl = extractGasConfigFromSearch(window.location.search);
-      if (fromUrl) {
-        try {
-          localStorage.setItem(GAS_URL_KEY, fromUrl.gasUrl);
-          localStorage.setItem(GAS_AUTO_KEY, fromUrl.autoSync ? 'true' : 'false');
-          const cleanUrl = new URL(window.location.href);
-          cleanUrl.searchParams.delete('gas');
-          cleanUrl.searchParams.delete('autosync');
-          window.history.replaceState({}, '', cleanUrl.toString());
-        } catch {
-          // ignore storage/history errors
-        }
-        return { url: fromUrl.gasUrl, autoSync: fromUrl.autoSync, fromShareLink: true };
-      }
-    }
-    const savedUrl = localStorage.getItem(GAS_URL_KEY) || '';
-    const effectiveUrl = savedUrl || ENV_GAS_URL;
-    const savedAuto = localStorage.getItem(GAS_AUTO_KEY);
-    const effectiveAuto =
-      savedAuto !== null ? savedAuto === 'true' : Boolean(effectiveUrl);
-    if (effectiveUrl && !savedUrl) {
-      try {
-        localStorage.setItem(GAS_URL_KEY, effectiveUrl);
-        if (savedAuto === null) {
-          localStorage.setItem(GAS_AUTO_KEY, 'true');
-        }
-      } catch {
-        // ignore storage errors
-      }
-    }
-    return { url: effectiveUrl, autoSync: effectiveAuto, fromShareLink: false };
-  });
-
-  const [gasUrl, setGasUrl] = useState<string>(initialGasMeta.url);
-  const [autoSync, setAutoSync] = useState<boolean>(initialGasMeta.autoSync);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const didInitialPullRef = useRef(false);
 
   // Modals state
   const [isBrandModalOpen, setBrandModalOpen] = useState(false);
@@ -235,141 +196,89 @@ export default function App() {
     window.scrollTo({ top: 0 });
   }, [activeTab]);
 
-  const syncWithGoogleSheets = useCallback(
-    async (mode: 'push' | 'pull', silent = false, overrideState?: AppState) => {
-      const targetUrl = localStorage.getItem(GAS_URL_KEY) || gasUrl;
-      if (!targetUrl) {
-        if (!silent) notify('Masukkan URL Google Apps Script terlebih dahulu.', 'error');
-        return;
-      }
-      setIsSyncing(true);
-      try {
-        if (!silent) {
-          notify(
-            mode === 'push'
-              ? 'Mengirim data ke Google Sheets...'
-              : 'Mengambil data dari Google Sheets...',
-            'info'
-          );
-        }
-        if (mode === 'push') {
-          await fetch(targetUrl, {
-            method: 'POST',
-            mode: 'no-cors',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'syncAll', payload: overrideState || state }),
-          });
-          if (!silent) notify('Data berhasil dikirim ke Google Sheets!', 'success');
-        } else {
-          const res = await fetch(targetUrl);
-          const json = (await res.json()) as {
-            status: string;
-            data?: Partial<AppState>;
-            message?: string;
-          };
-          if (json.status === 'success' && json.data) {
-            if (isSheetPayloadEmpty(json.data)) {
-              if (!silent) {
-                notify(
-                  'Google Sheets masih kosong. Klik Push ke Sheets dari perangkat utama terlebih dahulu.',
-                  'info'
-                );
-              }
-              return;
-            }
-            const def = getDefaultState();
-            const incomingProducts = (json.data.products || []).map((p) => {
-              const seedMatch = def.products.find((d) => d.id === p.id);
-              const fallback = seedMatch?.image || getProductFallbackImage(p.name, p.category);
-              return {
-                ...p,
-                bom: p.bom || [],
-                image: sanitizeImage(p.image, fallback),
-              };
-            });
-            setState((prev) => {
-              const pulledBrandName = json.data?.brand?.name;
-              const pulledBrandLogo = json.data?.brand?.logo;
-              const isOldPulledBrand =
-                !pulledBrandName || pulledBrandName === 'BakeFlow Artisan Bakery';
-              const isOldPulledLogo =
-                !pulledBrandLogo ||
-                pulledBrandLogo.includes('bakery_brand_logo_') ||
-                pulledBrandLogo.includes('placehold.co');
-              const incomingBrand: BrandConfig =
-                json.data?.brand && json.data.brand.name
-                  ? {
-                      name: isOldPulledBrand ? def.brand.name : pulledBrandName,
-                      subtitle: json.data.brand.subtitle || prev.brand.subtitle,
-                      address: json.data.brand.address || prev.brand.address,
-                      logo: isOldPulledLogo
-                        ? SEED_IMAGES.brandLogo
-                        : sanitizeImage(pulledBrandLogo, prev.brand.logo || SEED_IMAGES.brandLogo),
-                    }
-                  : prev.brand;
-              const incomingPreorders = (json.data?.preorders || []).map((po) => ({
-                ...po,
-                shippingFee: resolveShippingFee(po.subtotal, po.discount, po.total, po.shippingFee),
-                stockDeducted: po.stockDeducted ?? (po.status === 'Selesai'),
-              }));
-              const incomingSales = (json.data?.sales || []).map((s) => ({
-                ...s,
-                shippingFee: resolveShippingFee(s.subtotal, s.discount, s.total, s.shippingFee),
-              }));
-              const merged: AppState = {
-                ...prev,
-                ...json.data,
-                brand: incomingBrand,
-                products: incomingProducts.length > 0 ? incomingProducts : prev.products,
-                preorders: json.data?.preorders ? incomingPreorders : prev.preorders,
-                sales: json.data?.sales ? incomingSales : prev.sales,
-              };
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-              return merged;
-            });
-            if (!silent) notify('Data berhasil diambil dari Google Sheets!', 'success');
-          } else {
-            throw new Error(json.message || 'Gagal membaca data');
-          }
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Kesalahan jaringan';
-        if (!silent) notify(`Sinkronisasi gagal: ${msg}`, 'error');
-      } finally {
-        setIsSyncing(false);
-      }
-    },
-    [gasUrl, notify, state]
-  );
-
-  useEffect(() => {
-    if (didInitialPullRef.current) return;
-    didInitialPullRef.current = true;
-    if (initialGasMeta.url) {
-      if (initialGasMeta.fromShareLink) {
-        notify('Perangkat terhubung ke Google Sheets! Mengambil data terbaru...', 'info');
-      }
-      void syncWithGoogleSheets('pull', !initialGasMeta.fromShareLink);
-    }
-  }, [initialGasMeta, notify, syncWithGoogleSheets]);
-
   const commitState = useCallback(
-    (nextState: AppState, triggerAutoSync = true) => {
+    (nextState: AppState, _unusedSyncFlag = false) => {
       setState(nextState);
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
-        if (
-          triggerAutoSync &&
-          localStorage.getItem(GAS_AUTO_KEY) === 'true' &&
-          localStorage.getItem(GAS_URL_KEY)
-        ) {
-          void syncWithGoogleSheets('push', true, nextState);
-        }
       } catch {
         notify('Gagal menyimpan data lokal (penyimpanan penuh).', 'error');
       }
     },
-    [notify, syncWithGoogleSheets]
+    [notify]
+  );
+
+  const handleExportBackup = useCallback(() => {
+    let receiptTemplate: Partial<ReceiptTemplateConfig> | undefined;
+    let printFormat: string | null = null;
+    try {
+      const rawTpl = localStorage.getItem(RECEIPT_TEMPLATE_KEY);
+      if (rawTpl) {
+        receiptTemplate = JSON.parse(rawTpl) as Partial<ReceiptTemplateConfig>;
+      }
+      printFormat = localStorage.getItem(RECEIPT_FORMAT_KEY);
+    } catch {
+      // ignore optional receipt template read errors
+    }
+
+    const bundle = createBackupBundle({
+      state,
+      receiptTemplate,
+      printFormat,
+    });
+    const filename = buildBackupFilename();
+    const jsonText = JSON.stringify(bundle, null, 2);
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify(`File cadangan ${filename} berhasil diunduh.`, 'success');
+  }, [notify, state]);
+
+  const handleImportBackupFile = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = typeof reader.result === 'string' ? reader.result : '';
+        const res = parseBackupPayload(text, getDefaultState());
+        if (!res.ok) {
+          notify(res.error, 'error');
+          return;
+        }
+        setConfirmDialog({
+          isOpen: true,
+          title: 'Pulihkan Data dari File Backup?',
+          message: `File berisi ${res.counts.products} produk, ${res.counts.preorders} Pre-Order, ${res.counts.sales} transaksi kasir, dan ${res.counts.cashflow} mutasi kas. Data saat ini akan diganti dengan isi file ini.`,
+          onConfirm: () => {
+            commitState(res.state);
+            try {
+              if (res.receiptTemplate) {
+                localStorage.setItem(
+                  RECEIPT_TEMPLATE_KEY,
+                  JSON.stringify(res.receiptTemplate)
+                );
+              }
+              if (res.printFormat) {
+                localStorage.setItem(RECEIPT_FORMAT_KEY, res.printFormat);
+              }
+            } catch {
+              // ignore storage errors
+            }
+            setCart([]);
+            setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+            notify('Data berhasil dipulihkan dari file backup!', 'success');
+          },
+        });
+      };
+      reader.onerror = () => {
+        notify('Gagal membaca file backup.', 'error');
+      };
+      reader.readAsText(file);
+    },
+    [commitState, notify]
   );
 
   const handleChangeViewMode = (mode: ViewMode) => {
@@ -800,10 +709,8 @@ export default function App() {
           onSelectTab={setActiveTab}
           brand={state.brand}
           unpaidCount={unpaidPOCount}
-          hasGasUrl={Boolean(gasUrl)}
-          isSyncing={isSyncing}
           onOpenBrandModal={() => setBrandModalOpen(true)}
-          onSyncNow={(mode) => void syncWithGoogleSheets(mode)}
+          onExportBackup={handleExportBackup}
           isMobileMode={isMobileMode}
         />
 
@@ -816,9 +723,6 @@ export default function App() {
             activeTab={activeTab}
             brand={state.brand}
             viewMode={viewMode}
-            hasGasUrl={Boolean(gasUrl)}
-            isSyncing={isSyncing}
-            onPullSync={() => void syncWithGoogleSheets('pull')}
             onChangeViewMode={handleChangeViewMode}
             onOpenBrandModal={() => setBrandModalOpen(true)}
             onOpenPOModal={() => {
@@ -828,6 +732,7 @@ export default function App() {
           />
 
           <main className="flex-1 p-3 sm:p-6 space-y-3.5 sm:space-y-5 max-w-7xl w-full mx-auto">
+            <ErrorBoundary resetKey={activeTab}>
             {activeTab === 'dashboard' && (
               <DashboardView
                 state={state}
@@ -892,7 +797,7 @@ export default function App() {
                     dueDate: po.dueDate,
                     note: po.note,
                     payment: po.paidAmount >= po.total ? 'LUNAS' : 'DP / CICILAN',
-                    items: po.items,
+                    items: Array.isArray(po.items) ? po.items : [],
                     subtotal: po.subtotal,
                     discount: po.discount,
                     shippingFee: resolveShippingFee(
@@ -924,7 +829,7 @@ export default function App() {
                     dueDate: po.dueDate,
                     note: po.note,
                     payment: po.paidAmount >= po.total ? 'LUNAS' : 'DP / CICILAN',
-                    items: po.items,
+                    items: Array.isArray(po.items) ? po.items : [],
                     subtotal: po.subtotal,
                     discount: po.discount,
                     shippingFee: resolveShippingFee(
@@ -1014,20 +919,12 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'appscript' && (
-              <AppsScriptView
-                gasUrl={gasUrl}
-                autoSync={autoSync}
-                isSyncing={isSyncing}
+            {activeTab === 'backup' && (
+              <DataBackupView
+                state={state}
                 isMobileMode={isMobileMode}
-                onSaveConfig={(url, nextAuto) => {
-                  setGasUrl(url);
-                  setAutoSync(nextAuto);
-                  localStorage.setItem(GAS_URL_KEY, url);
-                  localStorage.setItem(GAS_AUTO_KEY, nextAuto ? 'true' : 'false');
-                  notify('Pengaturan Google Apps Script disimpan!', 'success');
-                }}
-                onSync={(mode) => void syncWithGoogleSheets(mode)}
+                onExportBackup={handleExportBackup}
+                onImportBackupFile={handleImportBackupFile}
                 onResetDemo={() =>
                   setConfirmDialog({
                     isOpen: true,
@@ -1036,23 +933,22 @@ export default function App() {
                       'Seluruh data lokal akan dikembalikan ke data contoh awal bakery.',
                     onConfirm: () => {
                       const def = getDefaultState();
-                      commitState(def, false);
+                      commitState(def);
                       setCart([]);
                       setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
                       notify('Data demo berhasil direset.', 'info');
                     },
                   })
                 }
-                onNotify={notify}
               />
             )}
+            </ErrorBoundary>
           </main>
         </div>
 
         <MobileBottomNav
           activeTab={activeTab}
           unpaidCount={unpaidPOCount}
-          hasGasUrl={Boolean(gasUrl)}
           onSelectTab={setActiveTab}
           onOpenBrandModal={() => setBrandModalOpen(true)}
           isMobileMode={isMobileMode}
