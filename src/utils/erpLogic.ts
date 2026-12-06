@@ -1,0 +1,1074 @@
+import type {
+  AppState,
+  Asset,
+  BOMItem,
+  CashflowEntry,
+  Ingredient,
+  MaterialUsed,
+  OrderLineItem,
+  PreOrder,
+  Product,
+  ProductionBatch,
+  PurchaseItem,
+  PurchaseNota,
+  Sale,
+} from '../types/erp';
+
+export function calculateBOMCost(bom: BOMItem[] | undefined, ingredients: Ingredient[]): number {
+  return (bom || []).reduce((acc, item) => {
+    const ing = ingredients.find((i) => i.id === item.ingredientId);
+    return acc + (ing ? Number(ing.costPerUnit) * Number(item.qty) : 0);
+  }, 0);
+}
+
+export function resolveShippingFee(
+  subtotal: number,
+  discount: number,
+  total: number,
+  explicitShippingFee?: number
+): number {
+  if (
+    explicitShippingFee !== undefined &&
+    explicitShippingFee !== null &&
+    !Number.isNaN(Number(explicitShippingFee))
+  ) {
+    return Math.max(0, Number(explicitShippingFee));
+  }
+  const netItems = Math.max(0, Number(subtotal) - Math.max(0, Number(discount) || 0));
+  return Math.max(0, Number(total) - netItems);
+}
+
+export function calculateCartTotals(
+  items: OrderLineItem[],
+  discountInput: number,
+  cashReceived: number,
+  shippingFeeInput = 0
+): { subtotal: number; discount: number; shippingFee: number; total: number; change: number } {
+  const subtotal = items.reduce((sum, item) => sum + Number(item.price) * Number(item.qty), 0);
+  const discount = Math.max(0, Number(discountInput) || 0);
+  const shippingFee = Math.max(0, Number(shippingFeeInput) || 0);
+  const total = Math.max(0, subtotal - discount + shippingFee);
+  const received = Math.max(0, Number(cashReceived) || 0);
+  const change = Math.max(0, received - total);
+  return { subtotal, discount, shippingFee, total, change };
+}
+
+export function calculatePOTotals(
+  items: OrderLineItem[],
+  discountInput: number,
+  dpInput: number,
+  shippingFeeInput = 0
+): {
+  subtotal: number;
+  discount: number;
+  shippingFee: number;
+  total: number;
+  dp: number;
+  remaining: number;
+} {
+  const subtotal = items.reduce((sum, item) => sum + Number(item.price) * Number(item.qty), 0);
+  const discount = Math.max(0, Number(discountInput) || 0);
+  const shippingFee = Math.max(0, Number(shippingFeeInput) || 0);
+  const total = Math.max(0, subtotal - discount + shippingFee);
+  const dp = Math.min(total, Math.max(0, Number(dpInput) || 0));
+  const remaining = Math.max(0, total - dp);
+  return { subtotal, discount, shippingFee, total, dp, remaining };
+}
+
+export interface ProductionPreviewItem {
+  ingredientId: string;
+  name: string;
+  unit: string;
+  need: number;
+  stock: number;
+  sufficient: boolean;
+  cost: number;
+}
+
+export function previewProductionMaterials(
+  product: Product | undefined,
+  qty: number,
+  ingredients: Ingredient[]
+): {
+  items: ProductionPreviewItem[];
+  enough: boolean;
+  estimatedCost: number;
+} {
+  const safeQty = Math.max(1, Number(qty) || 1);
+  if (!product || !product.bom || product.bom.length === 0) {
+    return {
+      items: [],
+      enough: Boolean(product),
+      estimatedCost: (product ? Number(product.cost) : 0) * safeQty,
+    };
+  }
+
+  let enough = true;
+  let estimatedCost = 0;
+  const items: ProductionPreviewItem[] = [];
+
+  for (const bomItem of product.bom) {
+    const ing = ingredients.find((i) => i.id === bomItem.ingredientId);
+    if (!ing) continue;
+    const need = Number((Number(bomItem.qty) * safeQty).toFixed(4));
+    const sufficient = Number(ing.stock) >= need;
+    if (!sufficient) enough = false;
+    const cost = need * Number(ing.costPerUnit);
+    estimatedCost += cost;
+    items.push({
+      ingredientId: ing.id,
+      name: ing.name,
+      unit: ing.unit,
+      need,
+      stock: Number(ing.stock),
+      sufficient,
+      cost,
+    });
+  }
+
+  return { items, enough, estimatedCost };
+}
+
+export function parsePOIds(poIdStr?: string): string[] {
+  if (!poIdStr) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of poIdStr.split(',')) {
+    const trimmed = part.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+export function normalizePOIds(poIds?: string[], poId?: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of [...(poIds || []), ...parsePOIds(poId)]) {
+    const trimmed = id.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+export function executeProductionBatch(
+  state: AppState,
+  params: {
+    productId: string;
+    qty: number;
+    poId?: string;
+    poIds?: string[];
+    note?: string;
+    autoUpdatePOStatus?: boolean;
+    nowIso?: string;
+    batchId?: string;
+  }
+): { ok: true; nextState: AppState; batch: ProductionBatch } | { ok: false; error: string } {
+  const product = state.products.find((p) => p.id === params.productId);
+  if (!product) {
+    return { ok: false, error: 'Produk tidak ditemukan.' };
+  }
+
+  const safeQty = Math.max(1, Math.floor(Number(params.qty) || 0));
+  const preview = previewProductionMaterials(product, safeQty, state.ingredients);
+
+  for (const mat of preview.items) {
+    if (!mat.sufficient) {
+      return { ok: false, error: `Stok ${mat.name} tidak cukup!` };
+    }
+  }
+
+  const materialsUsed: MaterialUsed[] = preview.items.map((m) => ({
+    ingredientId: m.ingredientId,
+    name: m.name,
+    unit: m.unit,
+    qty: m.need,
+  }));
+
+  const totalCost =
+    preview.items.length > 0 ? Math.round(preview.estimatedCost) : Number(product.cost) * safeQty;
+
+  const nowIso = params.nowIso || new Date().toISOString();
+  const batchId = params.batchId || 'BCH-' + Date.now().toString().slice(-5);
+  const linkedPOIds = normalizePOIds(params.poIds, params.poId);
+  const poId = linkedPOIds.join(', ');
+  const note =
+    (params.note || '').trim() ||
+    (linkedPOIds.length > 0 ? `Produksi untuk ${poId}` : 'Produksi Harian');
+
+  const batch: ProductionBatch = {
+    id: batchId,
+    date: nowIso,
+    productId: product.id,
+    productName: product.name,
+    poId,
+    qty: safeQty,
+    totalCost,
+    note,
+    materialsUsed,
+  };
+
+  const nextIngredients = state.ingredients.map((ing) => {
+    const used = materialsUsed.find((m) => m.ingredientId === ing.id);
+    if (!used) return ing;
+    return {
+      ...ing,
+      stock: Number((Number(ing.stock) - used.qty).toFixed(4)),
+    };
+  });
+
+  const nextProducts = state.products.map((p) =>
+    p.id === product.id ? { ...p, stock: Number(p.stock) + safeQty } : p
+  );
+
+  const linkedSet = new Set(linkedPOIds);
+  const nextPreorders = state.preorders.map((po) => {
+    if (params.autoUpdatePOStatus && linkedSet.has(po.id) && po.status === 'Menunggu') {
+      return { ...po, status: 'Diproses' };
+    }
+    return po;
+  });
+
+  return {
+    ok: true,
+    batch,
+    nextState: {
+      ...state,
+      ingredients: nextIngredients,
+      products: nextProducts,
+      preorders: nextPreorders,
+      productions: [batch, ...state.productions],
+    },
+  };
+}
+
+export function rollbackProductionBatch(state: AppState, batchId: string): AppState {
+  const target = state.productions.find((b) => b.id === batchId);
+  if (!target) return state;
+
+  const nextIngredients = state.ingredients.map((ing) => {
+    const used = (target.materialsUsed || []).find((m) => m.ingredientId === ing.id);
+    if (!used) return ing;
+    return {
+      ...ing,
+      stock: Number((Number(ing.stock) + Number(used.qty)).toFixed(4)),
+    };
+  });
+
+  const nextProducts = state.products.map((p) =>
+    p.id === target.productId
+      ? { ...p, stock: Math.max(0, Number(p.stock) - Number(target.qty)) }
+      : p
+  );
+
+  return {
+    ...state,
+    ingredients: nextIngredients,
+    products: nextProducts,
+    productions: state.productions.filter((b) => b.id !== batchId),
+  };
+}
+
+export function applyPOStatusChange(
+  state: AppState,
+  poId: string,
+  nextStatus: string
+): {
+  nextState: AppState;
+  stockAction: 'deducted' | 'restored' | 'none';
+  shortItems: string[];
+  deductedDetails: string[];
+} {
+  const targetPO = state.preorders.find((p) => p.id === poId);
+  if (!targetPO) {
+    return { nextState: state, stockAction: 'none', shortItems: [], deductedDetails: [] };
+  }
+
+  const wasDeducted = Boolean(targetPO.stockDeducted ?? (targetPO.status === 'Selesai'));
+
+  // Transition into Selesai -> deduct ordered items from ready product stock
+  if (nextStatus === 'Selesai' && !wasDeducted) {
+    const orderedByProduct: Record<string, number> = {};
+    for (const item of targetPO.items) {
+      orderedByProduct[item.id] = (orderedByProduct[item.id] || 0) + Number(item.qty);
+    }
+
+    const deductedMap: Record<string, number> = {};
+    const shortItems: string[] = [];
+    const deductedDetails: string[] = [];
+
+    const nextProducts = state.products.map((prod) => {
+      const ordered = orderedByProduct[prod.id] || 0;
+      if (ordered <= 0) return prod;
+      const available = Math.max(0, Number(prod.stock) || 0);
+      const deductQty = Math.min(available, ordered);
+      if (available < ordered) {
+        shortItems.push(`${prod.name} (tersedia ${available}, order ${ordered})`);
+      }
+      deductedMap[prod.id] = deductQty;
+      if (deductQty > 0) {
+        deductedDetails.push(`${prod.name} -${deductQty}`);
+      }
+      return {
+        ...prod,
+        stock: available - deductQty,
+      };
+    });
+
+    const nextPreorders = state.preorders.map((po) =>
+      po.id === poId
+        ? {
+            ...po,
+            status: nextStatus,
+            stockDeducted: true,
+            stockDeductedItems: deductedMap,
+          }
+        : po
+    );
+
+    return {
+      nextState: {
+        ...state,
+        products: nextProducts,
+        preorders: nextPreorders,
+      },
+      stockAction: 'deducted',
+      shortItems,
+      deductedDetails,
+    };
+  }
+
+  // Transition out of Selesai -> restore previously deducted product stock
+  if (nextStatus !== 'Selesai' && wasDeducted) {
+    const restoreMap: Record<string, number> = {};
+    if (targetPO.stockDeductedItems) {
+      for (const [id, qty] of Object.entries(targetPO.stockDeductedItems)) {
+        restoreMap[id] = Number(qty) || 0;
+      }
+    } else {
+      for (const item of targetPO.items) {
+        restoreMap[item.id] = (restoreMap[item.id] || 0) + Number(item.qty);
+      }
+    }
+
+    const nextProducts = state.products.map((prod) => {
+      const addBack = restoreMap[prod.id] || 0;
+      if (addBack <= 0) return prod;
+      return {
+        ...prod,
+        stock: Number(prod.stock) + addBack,
+      };
+    });
+
+    const nextPreorders = state.preorders.map((po) =>
+      po.id === poId
+        ? {
+            ...po,
+            status: nextStatus,
+            stockDeducted: false,
+            stockDeductedItems: undefined,
+          }
+        : po
+    );
+
+    return {
+      nextState: {
+        ...state,
+        products: nextProducts,
+        preorders: nextPreorders,
+      },
+      stockAction: 'restored',
+      shortItems: [],
+      deductedDetails: [],
+    };
+  }
+
+  const nextPreorders = state.preorders.map((po) =>
+    po.id === poId ? { ...po, status: nextStatus } : po
+  );
+  return {
+    nextState: { ...state, preorders: nextPreorders },
+    stockAction: 'none',
+    shortItems: [],
+    deductedDetails: [],
+  };
+}
+
+export function applyPOPayment(
+  state: AppState,
+  params: {
+    poId: string;
+    amount: number;
+    method: string;
+    nowIso?: string;
+    cashflowId?: string;
+  }
+): { ok: true; nextState: AppState; isLunas: boolean } | { ok: false; error: string } {
+  const po = state.preorders.find((p) => p.id === params.poId);
+  const amount = Number(params.amount);
+  if (!po || amount <= 0) {
+    return { ok: false, error: 'Nominal pembayaran tidak valid.' };
+  }
+
+  const nowIso = params.nowIso || new Date().toISOString();
+  const nextPaid = Number(po.paidAmount) + amount;
+  const isLunas = nextPaid >= Number(po.total);
+
+  const nextPreorders = state.preorders.map((item) => {
+    if (item.id !== po.id) return item;
+    return {
+      ...item,
+      paidAmount: nextPaid,
+      payments: [
+        ...(item.payments || []),
+        {
+          date: nowIso,
+          amount,
+          method: params.method,
+          type: isLunas ? 'Pelunasan' : 'Cicilan',
+        },
+      ],
+    };
+  });
+
+  const cfEntry: CashflowEntry = {
+    id: params.cashflowId || 'CF-' + Date.now().toString().slice(-6),
+    date: nowIso,
+    type: 'masuk',
+    category: 'Pelunasan Pre-Order',
+    note: `${isLunas ? 'Pelunasan' : 'Cicilan'} #${po.id} (${po.customer} - ${params.method})`,
+    amount,
+  };
+
+  return {
+    ok: true,
+    isLunas,
+    nextState: {
+      ...state,
+      preorders: nextPreorders,
+      cashflow: [cfEntry, ...state.cashflow],
+    },
+  };
+}
+
+export function updateExistingPO(
+  state: AppState,
+  params: {
+    poId: string;
+    customer: string;
+    phone: string;
+    dueDate: string;
+    note: string;
+    items: OrderLineItem[];
+    discount: number;
+    shippingFee?: number;
+    paidAmount?: number;
+    paymentMethod?: string;
+    nowIso?: string;
+    cashflowId?: string;
+  }
+): { ok: true; nextState: AppState; preorder: PreOrder } | { ok: false; error: string } {
+  const targetPO = state.preorders.find((p) => p.id === params.poId);
+  if (!targetPO) {
+    return { ok: false, error: 'Pre-Order tidak ditemukan.' };
+  }
+  if (params.items.length === 0) {
+    return { ok: false, error: 'Tambahkan minimal 1 item PO!' };
+  }
+
+  const normalizedItems = params.items.map((it) => ({
+    ...it,
+    price: Number(it.price) || 0,
+    qty: Math.max(1, Math.floor(Number(it.qty) || 1)),
+  }));
+  const oldPaid = Math.max(0, Number(targetPO.paidAmount) || 0);
+  const totals = calculatePOTotals(
+    normalizedItems,
+    params.discount,
+    params.paidAmount !== undefined ? params.paidAmount : oldPaid,
+    params.shippingFee || 0
+  );
+  const nextPaid = totals.dp;
+  const deltaPaid = nextPaid - oldPaid;
+  const nowIso = params.nowIso || new Date().toISOString();
+  const method = params.paymentMethod || 'Transfer';
+  const customer = params.customer.trim() || targetPO.customer || 'Pelanggan PO';
+
+  const nextPayments = [...(targetPO.payments || [])];
+  let nextCashflow = state.cashflow;
+
+  if (deltaPaid !== 0) {
+    if (deltaPaid > 0) {
+      nextPayments.push({
+        date: nowIso,
+        amount: deltaPaid,
+        method,
+        type: nextPaid >= totals.total ? 'Pelunasan (Edit PO)' : 'Tambahan Bayar (Edit PO)',
+      });
+      nextCashflow = [
+        {
+          id: params.cashflowId || 'CF-' + Date.now().toString().slice(-6),
+          date: nowIso,
+          type: 'masuk',
+          category: nextPaid >= totals.total ? 'Pelunasan Pre-Order' : 'DP Pre-Order',
+          note: `Penyesuaian Edit PO #${targetPO.id} (${customer} - ${method})`,
+          amount: deltaPaid,
+        },
+        ...state.cashflow,
+      ];
+    } else {
+      const refundAmount = Math.abs(deltaPaid);
+      nextPayments.push({
+        date: nowIso,
+        amount: deltaPaid,
+        method,
+        type: 'Koreksi Bayar (Edit PO)',
+      });
+      nextCashflow = [
+        {
+          id: params.cashflowId || 'CF-' + Date.now().toString().slice(-6),
+          date: nowIso,
+          type: 'keluar',
+          category: 'Koreksi Pembayaran PO',
+          note: `Penyesuaian Edit PO #${targetPO.id} (${customer} - ${method})`,
+          amount: refundAmount,
+        },
+        ...state.cashflow,
+      ];
+    }
+  }
+
+  // If PO had already deducted ready stock (Selesai), reconcile product stock safely
+  const wasDeducted = Boolean(targetPO.stockDeducted ?? (targetPO.status === 'Selesai'));
+  let nextProducts = state.products;
+  let nextStockDeductedItems = targetPO.stockDeductedItems;
+
+  if (wasDeducted) {
+    const restoreMap: Record<string, number> = {};
+    if (targetPO.stockDeductedItems) {
+      for (const [id, qty] of Object.entries(targetPO.stockDeductedItems)) {
+        restoreMap[id] = Number(qty) || 0;
+      }
+    } else {
+      for (const item of targetPO.items) {
+        restoreMap[item.id] = (restoreMap[item.id] || 0) + Number(item.qty);
+      }
+    }
+
+    const newOrderedMap: Record<string, number> = {};
+    for (const item of normalizedItems) {
+      newOrderedMap[item.id] = (newOrderedMap[item.id] || 0) + Number(item.qty);
+    }
+
+    const recalculatedDeductMap: Record<string, number> = {};
+    nextProducts = state.products.map((prod) => {
+      const restored = Number(prod.stock) + (restoreMap[prod.id] || 0);
+      const newNeed = newOrderedMap[prod.id] || 0;
+      const deductQty = Math.min(Math.max(0, restored), newNeed);
+      if (newNeed > 0) {
+        recalculatedDeductMap[prod.id] = deductQty;
+      }
+      return {
+        ...prod,
+        stock: Math.max(0, restored - deductQty),
+      };
+    });
+    nextStockDeductedItems = recalculatedDeductMap;
+  }
+
+  const updatedPO: PreOrder = {
+    ...targetPO,
+    customer,
+    phone: params.phone.trim(),
+    dueDate: params.dueDate,
+    note: params.note.trim(),
+    items: normalizedItems,
+    subtotal: totals.subtotal,
+    discount: totals.discount,
+    shippingFee: totals.shippingFee,
+    total: totals.total,
+    paidAmount: nextPaid,
+    payments: nextPayments,
+    ...(wasDeducted ? { stockDeducted: true, stockDeductedItems: nextStockDeductedItems } : {}),
+  };
+
+  return {
+    ok: true,
+    preorder: updatedPO,
+    nextState: {
+      ...state,
+      products: nextProducts,
+      preorders: state.preorders.map((po) => (po.id === targetPO.id ? updatedPO : po)),
+      cashflow: nextCashflow,
+    },
+  };
+}
+
+export function checkoutCart(
+  state: AppState,
+  params: {
+    items: OrderLineItem[];
+    customer: string;
+    payment: string;
+    discount: number;
+    shippingFee?: number;
+    cashReceived?: number;
+    nowIso?: string;
+    invId?: string;
+    cashflowId?: string;
+  }
+): { ok: true; nextState: AppState; sale: Sale } | { ok: false; error: string } {
+  if (params.items.length === 0) {
+    return { ok: false, error: 'Keranjang masih kosong!' };
+  }
+
+  const { subtotal, discount, shippingFee, total } = calculateCartTotals(
+    params.items,
+    params.discount,
+    params.cashReceived || 0,
+    params.shippingFee || 0
+  );
+
+  if (params.payment === 'Tunai') {
+    const received = Number(params.cashReceived) || 0;
+    if (received > 0 && received < total) {
+      return { ok: false, error: 'Uang diterima kurang dari total bayar!' };
+    }
+  }
+
+  const nowIso = params.nowIso || new Date().toISOString();
+  const invId = params.invId || 'INV-' + Date.now().toString().slice(-5);
+  const customer = params.customer.trim() || 'Pelanggan Umum';
+
+  const sale: Sale = {
+    id: invId,
+    date: nowIso,
+    customer,
+    payment: params.payment,
+    subtotal,
+    discount,
+    shippingFee,
+    total,
+    items: params.items.map((it) => ({ ...it })),
+  };
+
+  const nextProducts = state.products.map((prod) => {
+    const sold = params.items.find((it) => it.id === prod.id);
+    if (!sold) return prod;
+    return {
+      ...prod,
+      stock: Math.max(0, Number(prod.stock) - Number(sold.qty)),
+    };
+  });
+
+  const cfEntry: CashflowEntry = {
+    id: params.cashflowId || 'CF-' + Date.now().toString().slice(-6),
+    date: nowIso,
+    type: 'masuk',
+    category: 'Penjualan POS',
+    note: `Penjualan #${invId} (${customer} - ${params.payment})`,
+    amount: total,
+  };
+
+  return {
+    ok: true,
+    sale,
+    nextState: {
+      ...state,
+      products: nextProducts,
+      sales: [sale, ...state.sales],
+      cashflow: [cfEntry, ...state.cashflow],
+    },
+  };
+}
+
+export function applyPurchaseNota(
+  state: AppState,
+  params: {
+    notaNo: string;
+    date: string;
+    supplier: string;
+    extraFee: number;
+    items: PurchaseItem[];
+    updatePrice: boolean;
+    recordCashflow: boolean;
+    nowIso?: string;
+    cashflowId?: string;
+  }
+): { ok: true; nextState: AppState; nota: PurchaseNota } | { ok: false; error: string } {
+  if (params.items.length === 0) {
+    return { ok: false, error: 'Tambahkan minimal 1 item pada nota!' };
+  }
+
+  const extraFee = Math.max(0, Number(params.extraFee) || 0);
+  const grandTotal =
+    params.items.reduce((sum, item) => sum + Number(item.actualTotal), 0) + extraFee;
+
+  const nota: PurchaseNota = {
+    id: params.notaNo.trim(),
+    date: params.date,
+    supplier: params.supplier.trim(),
+    extraFee,
+    total: grandTotal,
+    items: params.items.map((it) => ({ ...it })),
+  };
+
+  const nextIngredients = state.ingredients.map((ing) => {
+    const bought = params.items.filter((it) => it.ingredientId === ing.id);
+    if (bought.length === 0) return ing;
+    const totalQty = bought.reduce((acc, b) => acc + Number(b.qty), 0);
+    const lastCost = bought[bought.length - 1].unitCost;
+    return {
+      ...ing,
+      stock: Number((Number(ing.stock) + totalQty).toFixed(4)),
+      costPerUnit: params.updatePrice ? lastCost : ing.costPerUnit,
+    };
+  });
+
+  const nextCashflow =
+    params.recordCashflow && grandTotal > 0
+      ? [
+          {
+            id: params.cashflowId || 'CF-' + Date.now().toString().slice(-6),
+            date: params.nowIso || new Date().toISOString(),
+            type: 'keluar' as const,
+            category: 'Belanja Bahan Baku',
+            note: `Nota #${nota.id} (${nota.supplier}) - ${params.items.length} item`,
+            amount: grandTotal,
+          },
+          ...state.cashflow,
+        ]
+      : state.cashflow;
+
+  return {
+    ok: true,
+    nota,
+    nextState: {
+      ...state,
+      ingredients: nextIngredients,
+      purchases: [nota, ...state.purchases],
+      cashflow: nextCashflow,
+    },
+  };
+}
+
+export function isDividendCategory(category: string): boolean {
+  return /dividen/i.test((category || '').trim());
+}
+
+export function isNonOperatingCashflowCategory(category: string): boolean {
+  const c = (category || '').trim();
+  return /dividen|prive|setoran\s*modal/i.test(c);
+}
+
+export interface ProfitLossMetrics {
+  operatingIncome: number;
+  operatingExpense: number;
+  netProfit: number;
+  dividendIn: number;
+  dividendOut: number;
+  netDividend: number;
+  totalDividend: number;
+}
+
+export function computeProfitLossMetrics(cashflow: CashflowEntry[]): ProfitLossMetrics {
+  let operatingIncome = 0;
+  let operatingExpense = 0;
+  let dividendIn = 0;
+  let dividendOut = 0;
+
+  for (const c of cashflow) {
+    const amount = Number(c.amount) || 0;
+    if (isDividendCategory(c.category)) {
+      if (c.type === 'masuk') dividendIn += amount;
+      else dividendOut += amount;
+      continue;
+    }
+    if (isNonOperatingCashflowCategory(c.category)) {
+      continue;
+    }
+    if (c.type === 'masuk') {
+      operatingIncome += amount;
+    } else {
+      operatingExpense += amount;
+    }
+  }
+
+  return {
+    operatingIncome,
+    operatingExpense,
+    netProfit: operatingIncome - operatingExpense,
+    dividendIn,
+    dividendOut,
+    netDividend: dividendIn - dividendOut,
+    totalDividend: dividendIn + dividendOut,
+  };
+}
+
+export function computeDashboardMetrics(state: AppState) {
+  const cashIn = state.cashflow
+    .filter((c) => c.type === 'masuk')
+    .reduce((sum, c) => sum + Number(c.amount), 0);
+  const cashOut = state.cashflow
+    .filter((c) => c.type === 'keluar')
+    .reduce((sum, c) => sum + Number(c.amount), 0);
+  const profitLoss = computeProfitLossMetrics(state.cashflow);
+  const unpaidPOs = state.preorders.filter(
+    (p) => p.status !== 'Dibatalkan' && Number(p.total) - Number(p.paidAmount) > 0
+  );
+  const totalReceivable = unpaidPOs.reduce(
+    (sum, p) => sum + (Number(p.total) - Number(p.paidAmount)),
+    0
+  );
+  const totalAssetValue = (state.assets || []).reduce(
+    (sum, a) => sum + Number(a.price) * Number(a.qty),
+    0
+  );
+  const lowStockIngredients = state.ingredients.filter(
+    (i) => Number(i.stock) <= Number(i.minStock)
+  );
+
+  return {
+    cashIn,
+    cashOut,
+    netCash: cashIn - cashOut,
+    profitLoss,
+    unpaidPOCount: unpaidPOs.length,
+    totalReceivable,
+    totalAssetValue,
+    lowStockIngredients,
+  };
+}
+
+export function computeAssetMetrics(assets: Asset[]) {
+  const totalValue = assets.reduce((acc, a) => acc + Number(a.price) * Number(a.qty), 0);
+  const totalUnits = assets.reduce((acc, a) => acc + Number(a.qty), 0);
+  const goodUnits = assets
+    .filter((a) => a.condition === 'Baik')
+    .reduce((acc, a) => acc + Number(a.qty), 0);
+  const issueUnits = assets
+    .filter((a) => a.condition !== 'Baik')
+    .reduce((acc, a) => acc + Number(a.qty), 0);
+  return { totalValue, totalUnits, itemTypes: assets.length, goodUnits, issueUnits };
+}
+
+export function getAllocatedProductionsByPO(
+  preorders: PreOrder[],
+  productions: ProductionBatch[]
+): Record<string, Record<string, number>> {
+  const result: Record<string, Record<string, number>> = {};
+  const orderedByPO: Record<string, Record<string, number>> = {};
+
+  for (const po of preorders) {
+    result[po.id] = {};
+    orderedByPO[po.id] = {};
+    for (const item of po.items) {
+      orderedByPO[po.id][item.id] = (orderedByPO[po.id][item.id] || 0) + Number(item.qty);
+    }
+  }
+
+  // First allocate single-PO batches directly
+  const multiBatches: ProductionBatch[] = [];
+  for (const batch of productions) {
+    const ids = parsePOIds(batch.poId);
+    if (ids.length === 0) continue;
+    if (ids.length === 1) {
+      const targetId = ids[0];
+      if (!result[targetId]) result[targetId] = {};
+      result[targetId][batch.productId] =
+        (result[targetId][batch.productId] || 0) + Number(batch.qty);
+    } else {
+      multiBatches.push(batch);
+    }
+  }
+
+  // Then allocate multi-PO batches across remaining needs of linked POs (oldest first)
+  for (const batch of [...multiBatches].reverse()) {
+    const ids = parsePOIds(batch.poId);
+    let remaining = Number(batch.qty);
+
+    const matchingIds = ids.filter((id) => (orderedByPO[id]?.[batch.productId] || 0) > 0);
+    const targets = matchingIds.length > 0 ? matchingIds : ids;
+
+    for (const id of targets) {
+      if (remaining <= 0) break;
+      if (!result[id]) result[id] = {};
+      const ordered = orderedByPO[id]?.[batch.productId] || 0;
+      const current = result[id][batch.productId] || 0;
+      const need = Math.max(0, ordered - current);
+      if (need > 0) {
+        const give = Math.min(remaining, need);
+        result[id][batch.productId] = current + give;
+        remaining -= give;
+      }
+    }
+
+    // Put any extra overproduction onto the first linked target
+    if (remaining > 0 && targets.length > 0) {
+      const firstId = targets[0];
+      if (!result[firstId]) result[firstId] = {};
+      result[firstId][batch.productId] = (result[firstId][batch.productId] || 0) + remaining;
+    }
+  }
+
+  return result;
+}
+
+export function getPOProductionProgress(
+  po: PreOrder,
+  productions: ProductionBatch[],
+  allPreorders?: PreOrder[]
+) {
+  const allocated = getAllocatedProductionsByPO(allPreorders || [po], productions);
+  const producedByProduct: Record<string, number> = allocated[po.id] || {};
+  const allDone =
+    po.items.length > 0 &&
+    po.items.every((it) => (producedByProduct[it.id] || 0) >= Number(it.qty));
+  return { producedByProduct, allDone };
+}
+
+export interface MultiPOProductNeed {
+  productId: string;
+  name: string;
+  currentStock: number;
+  totalOrdered: number;
+  totalProduced: number;
+  remainQty: number;
+  poBreakdown: Array<{
+    poId: string;
+    customer: string;
+    dueDate: string;
+    orderedQty: number;
+    remainQty: number;
+  }>;
+}
+
+export function aggregateMultiplePOItems(
+  selectedPOs: PreOrder[],
+  productions: ProductionBatch[],
+  products: Product[],
+  allPreorders?: PreOrder[]
+): {
+  items: MultiPOProductNeed[];
+  totalOrderedPcs: number;
+  totalProducedPcs: number;
+  totalRemainPcs: number;
+  readyPOIds: string[];
+} {
+  const pool = allPreorders && allPreorders.length > 0 ? allPreorders : selectedPOs;
+  const allocated = getAllocatedProductionsByPO(pool, productions);
+  const byProduct = new Map<string, MultiPOProductNeed>();
+  const readyPOIds: string[] = [];
+
+  for (const po of selectedPOs) {
+    const poProducedMap = allocated[po.id] || {};
+    const poAllDone =
+      po.items.length > 0 &&
+      po.items.every((it) => (poProducedMap[it.id] || 0) >= Number(it.qty));
+    if (poAllDone && po.status !== 'Siap Diambil') {
+      readyPOIds.push(po.id);
+    }
+
+    // Sum per-product quantities inside this PO in case a PO had duplicate lines
+    const poItemMap = new Map<string, { name: string; qty: number }>();
+    for (const it of po.items) {
+      const prev = poItemMap.get(it.id);
+      if (prev) {
+        prev.qty += Number(it.qty);
+      } else {
+        poItemMap.set(it.id, { name: it.name, qty: Number(it.qty) });
+      }
+    }
+
+    for (const [productId, line] of poItemMap.entries()) {
+      const prodObj = products.find((p) => p.id === productId);
+      const poDone = poProducedMap[productId] || 0;
+      const poRemain = Math.max(0, line.qty - poDone);
+
+      let entry = byProduct.get(productId);
+      if (!entry) {
+        entry = {
+          productId,
+          name: prodObj?.name || line.name,
+          currentStock: Number(prodObj?.stock || 0),
+          totalOrdered: 0,
+          totalProduced: 0,
+          remainQty: 0,
+          poBreakdown: [],
+        };
+        byProduct.set(productId, entry);
+      }
+
+      entry.totalOrdered += line.qty;
+      entry.totalProduced += Math.min(line.qty, poDone);
+      entry.remainQty += poRemain;
+      entry.poBreakdown.push({
+        poId: po.id,
+        customer: po.customer,
+        dueDate: po.dueDate,
+        orderedQty: line.qty,
+        remainQty: poRemain,
+      });
+    }
+  }
+
+  const items = Array.from(byProduct.values()).sort(
+    (a, b) => b.remainQty - a.remainQty || b.totalOrdered - a.totalOrdered
+  );
+
+  const totalOrderedPcs = items.reduce((s, it) => s + it.totalOrdered, 0);
+  const totalProducedPcs = items.reduce((s, it) => s + it.totalProduced, 0);
+  const totalRemainPcs = items.reduce((s, it) => s + it.remainQty, 0);
+
+  return {
+    items,
+    totalOrderedPcs,
+    totalProducedPcs,
+    totalRemainPcs,
+    readyPOIds,
+  };
+}
+
+export function buildCashflowCSV(cashflow: CashflowEntry[]): string {
+  const headers = ['ID', 'Tanggal', 'Jenis', 'Kategori', 'Keterangan', 'Nominal'];
+  const rows = cashflow.map((c) => [
+    c.id,
+    c.date,
+    c.type,
+    `"${c.category.replace(/"/g, '""')}"`,
+    `"${c.note.replace(/"/g, '""')}"`,
+    c.amount,
+  ]);
+  return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+}
+
+export function buildAssetsCSV(assets: Asset[]): string {
+  const headers = [
+    'ID',
+    'Nama Aset',
+    'Kategori',
+    'Qty',
+    'Harga Satuan',
+    'Total Nilai',
+    'Tgl Beli',
+    'Kondisi',
+    'Lokasi',
+  ];
+  const rows = assets.map((a) => [
+    a.id,
+    `"${a.name.replace(/"/g, '""')}"`,
+    `"${a.category.replace(/"/g, '""')}"`,
+    a.qty,
+    a.price,
+    a.qty * a.price,
+    a.purchaseDate || '',
+    `"${a.condition.replace(/"/g, '""')}"`,
+    `"${(a.location || '').replace(/"/g, '""')}"`,
+  ]);
+  return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+}

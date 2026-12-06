@@ -1,0 +1,6 @@
+{
+  "name": "BakeFlow Artisan Bakery — ERP, Pre-Order & POS",
+  "description": "Aplikasi ERP Bakery, Kasir (POS), Pre-Order (PO), Produksi & Resep (BOM), Nota Pembelian Bahan Baku, Arus Kas, Aset Inventaris, serta sinkronisasi Google Apps Script & Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
