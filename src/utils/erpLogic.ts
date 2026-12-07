@@ -5,6 +5,7 @@ import type {
   BrandConfig,
   CashflowEntry,
   Ingredient,
+  IngredientMovement,
   MaterialUsed,
   OrderLineItem,
   POPayment,
@@ -135,6 +136,27 @@ export function sanitizeProductionBatchRecord(
     totalCost: Number(batch.totalCost) || 0,
     note: safeText(batch.note, ''),
     materialsUsed,
+  };
+}
+
+export function sanitizeIngredientMovementRecord(
+  raw: Partial<IngredientMovement> | null | undefined
+): IngredientMovement | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const qty = Number(raw.qty);
+  const stockAfter = Number(raw.stockAfter);
+  return {
+    id: safeText(raw.id, '') || `MOV-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+    date: safeText(raw.date, ''),
+    ingredientId: safeText(raw.ingredientId, ''),
+    ingredientName: safeText(raw.ingredientName, 'Bahan') || 'Bahan',
+    unit: safeText(raw.unit, 'unit') || 'unit',
+    type: raw.type === 'masuk' ? 'masuk' : 'keluar',
+    source: safeText(raw.source, 'Penyesuaian Manual') || 'Penyesuaian Manual',
+    qty: Number.isFinite(qty) ? Math.max(0, qty) : 0,
+    stockAfter: Number.isFinite(stockAfter) ? stockAfter : 0,
+    note: safeText(raw.note, ''),
+    ...(raw.refId ? { refId: safeText(raw.refId, '') } : {}),
   };
 }
 
@@ -359,6 +381,23 @@ export function executeProductionBatch(
     };
   });
 
+  const prodMovements: IngredientMovement[] = materialsUsed.map((m, idx) => {
+    const updatedIng = nextIngredients.find((i) => i.id === m.ingredientId);
+    return {
+      id: `MOV-${batchId}-${idx + 1}`,
+      date: nowIso,
+      ingredientId: m.ingredientId,
+      ingredientName: m.name,
+      unit: m.unit,
+      type: 'keluar',
+      source: 'Produksi & BOM',
+      qty: m.qty,
+      stockAfter: Number(updatedIng?.stock ?? 0),
+      note: `${product.name} (${safeQty} pcs) · ${note}`,
+      refId: batchId,
+    };
+  });
+
   const nextProducts = state.products.map((p) =>
     p.id === product.id ? { ...p, stock: Number(p.stock) + safeQty } : p
   );
@@ -377,6 +416,7 @@ export function executeProductionBatch(
     nextState: {
       ...state,
       ingredients: nextIngredients,
+      ingredientMovements: [...prodMovements, ...(state.ingredientMovements || [])],
       products: nextProducts,
       preorders: nextPreorders,
       productions: [batch, ...state.productions],
@@ -384,7 +424,11 @@ export function executeProductionBatch(
   };
 }
 
-export function rollbackProductionBatch(state: AppState, batchId: string): AppState {
+export function rollbackProductionBatch(
+  state: AppState,
+  batchId: string,
+  nowIso = new Date().toISOString()
+): AppState {
   const target = state.productions.find((b) => b && b.id === batchId);
   if (!target) return state;
 
@@ -401,6 +445,23 @@ export function rollbackProductionBatch(state: AppState, batchId: string): AppSt
     };
   });
 
+  const rollbackMovements: IngredientMovement[] = usedMaterials.map((m, idx) => {
+    const updatedIng = nextIngredients.find((i) => i.id === m.ingredientId);
+    return {
+      id: `MOV-RB-${batchId}-${idx + 1}`,
+      date: nowIso,
+      ingredientId: m.ingredientId,
+      ingredientName: m.name,
+      unit: m.unit,
+      type: 'masuk',
+      source: 'Rollback Produksi',
+      qty: Number(m.qty) || 0,
+      stockAfter: Number(updatedIng?.stock ?? 0),
+      note: `Batal Batch #${batchId} (${target.productName})`,
+      refId: batchId,
+    };
+  });
+
   const nextProducts = state.products.map((p) =>
     p.id === target.productId
       ? { ...p, stock: Math.max(0, Number(p.stock) - Number(target.qty)) }
@@ -410,6 +471,7 @@ export function rollbackProductionBatch(state: AppState, batchId: string): AppSt
   return {
     ...state,
     ingredients: nextIngredients,
+    ingredientMovements: [...rollbackMovements, ...(state.ingredientMovements || [])],
     products: nextProducts,
     productions: state.productions.filter((b) => b && b.id !== batchId),
   };
@@ -865,6 +927,32 @@ export function applyPurchaseNota(
     items: params.items.map((it) => ({ ...it })),
   };
 
+  const nowIso = params.nowIso || new Date().toISOString();
+  const runningStock = new Map<string, number>();
+  for (const ing of state.ingredients) {
+    runningStock.set(ing.id, Number(ing.stock) || 0);
+  }
+
+  const purchaseMovements: IngredientMovement[] = [];
+  params.items.forEach((item, idx) => {
+    const prev = runningStock.get(item.ingredientId) ?? 0;
+    const nextVal = Number((prev + Number(item.qty)).toFixed(4));
+    runningStock.set(item.ingredientId, nextVal);
+    purchaseMovements.unshift({
+      id: `MOV-${nota.id}-${idx + 1}`,
+      date: nowIso,
+      ingredientId: item.ingredientId,
+      ingredientName: item.name,
+      unit: item.unit,
+      type: 'masuk',
+      source: 'Nota Pembelian',
+      qty: Number(item.qty) || 0,
+      stockAfter: nextVal,
+      note: `Nota #${nota.id} (${nota.supplier})`,
+      refId: nota.id,
+    });
+  });
+
   const nextIngredients = state.ingredients.map((ing) => {
     const bought = params.items.filter((it) => it.ingredientId === ing.id);
     if (bought.length === 0) return ing;
@@ -882,7 +970,7 @@ export function applyPurchaseNota(
       ? [
           {
             id: params.cashflowId || 'CF-' + Date.now().toString().slice(-6),
-            date: params.nowIso || new Date().toISOString(),
+            date: nowIso,
             type: 'keluar' as const,
             category: 'Belanja Bahan Baku',
             note: `Nota #${nota.id} (${nota.supplier}) - ${params.items.length} item`,
@@ -898,10 +986,138 @@ export function applyPurchaseNota(
     nextState: {
       ...state,
       ingredients: nextIngredients,
+      ingredientMovements: [...purchaseMovements, ...(state.ingredientMovements || [])],
       purchases: [nota, ...state.purchases],
       cashflow: nextCashflow,
     },
   };
+}
+
+export function applyManualIngredientAdjustment(
+  state: AppState,
+  params: {
+    ingredientId: string;
+    type: 'masuk' | 'keluar';
+    qty: number;
+    note?: string;
+    nowIso?: string;
+    movementId?: string;
+  }
+):
+  | { ok: true; nextState: AppState; movement: IngredientMovement; ingredient: Ingredient }
+  | { ok: false; error: string } {
+  const target = state.ingredients.find((i) => i.id === params.ingredientId);
+  if (!target) {
+    return { ok: false, error: 'Bahan baku tidak ditemukan.' };
+  }
+
+  const rawQty = Number(params.qty);
+  if (!Number.isFinite(rawQty) || rawQty <= 0) {
+    return { ok: false, error: 'Jumlah penyesuaian harus lebih dari 0.' };
+  }
+  const qty = Number(rawQty.toFixed(4));
+  const currentStock = Number(target.stock) || 0;
+
+  if (params.type === 'keluar' && qty > currentStock) {
+    return {
+      ok: false,
+      error: `Stok ${target.name} tidak mencukupi (tersedia ${currentStock} ${target.unit}).`,
+    };
+  }
+
+  const nextStock = Number(
+    (params.type === 'masuk' ? currentStock + qty : currentStock - qty).toFixed(4)
+  );
+  const nowIso = params.nowIso || new Date().toISOString();
+  const movementId =
+    params.movementId ||
+    `MOV-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+  const cleanNote = (params.note || '').trim();
+  const note =
+    cleanNote ||
+    (params.type === 'masuk' ? 'Penambahan stok manual' : 'Pengurangan stok manual');
+
+  const updatedIngredient: Ingredient = {
+    ...target,
+    stock: nextStock,
+  };
+
+  const movement: IngredientMovement = {
+    id: movementId,
+    date: nowIso,
+    ingredientId: target.id,
+    ingredientName: target.name,
+    unit: target.unit,
+    type: params.type,
+    source: 'Penyesuaian Manual',
+    qty,
+    stockAfter: nextStock,
+    note,
+  };
+
+  return {
+    ok: true,
+    ingredient: updatedIngredient,
+    movement,
+    nextState: {
+      ...state,
+      ingredients: state.ingredients.map((i) => (i.id === target.id ? updatedIngredient : i)),
+      ingredientMovements: [movement, ...(state.ingredientMovements || [])],
+    },
+  };
+}
+
+export function applyManualProductStockAdjustment(
+  state: AppState,
+  params: { productId: string; delta?: number; nextStock?: number }
+): { ok: true; nextState: AppState; product: Product } | { ok: false; error: string } {
+  const target = state.products.find((p) => p.id === params.productId);
+  if (!target) {
+    return { ok: false, error: 'Produk tidak ditemukan.' };
+  }
+
+  const currentStock = Number(target.stock) || 0;
+  let computedStock = currentStock;
+
+  if (params.nextStock !== undefined) {
+    const parsed = Number(params.nextStock);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      return { ok: false, error: 'Stok produk tidak boleh kurang dari 0.' };
+    }
+    computedStock = Math.round(parsed);
+  } else if (params.delta !== undefined) {
+    const delta = Number(params.delta);
+    if (!Number.isFinite(delta) || delta === 0) {
+      return { ok: false, error: 'Perubahan stok tidak valid.' };
+    }
+    if (currentStock + delta < 0) {
+      return { ok: false, error: `Stok ${target.name} sudah 0, tidak bisa dikurangi lagi.` };
+    }
+    computedStock = Math.max(0, Math.round(currentStock + delta));
+  } else {
+    return { ok: false, error: 'Tentukan jumlah perubahan stok produk.' };
+  }
+
+  const updatedProduct: Product = { ...target, stock: computedStock };
+  return {
+    ok: true,
+    product: updatedProduct,
+    nextState: {
+      ...state,
+      products: state.products.map((p) => (p.id === target.id ? updatedProduct : p)),
+    },
+  };
+}
+
+export function updateCartItemPrice(
+  cart: OrderLineItem[],
+  productId: string,
+  nextPrice: number
+): OrderLineItem[] {
+  const parsed = Number(nextPrice);
+  if (!Number.isFinite(parsed) || parsed < 0) return cart;
+  const cleanPrice = Math.round(parsed);
+  return cart.map((item) => (item.id === productId ? { ...item, price: cleanPrice } : item));
 }
 
 export function isDividendCategory(category: string): boolean {
@@ -1429,10 +1645,17 @@ export function sanitizeAppState(
       location: safeText(a.location, ''),
     }));
 
+  const ingredientMovements: IngredientMovement[] = (
+    Array.isArray(candidateState.ingredientMovements) ? candidateState.ingredientMovements : []
+  )
+    .map((m) => sanitizeIngredientMovementRecord(m))
+    .filter((m): m is IngredientMovement => m !== null);
+
   return {
     brand,
     products,
     ingredients,
+    ingredientMovements,
     purchases,
     productions,
     preorders,
@@ -1485,6 +1708,7 @@ export function parseBackupPayload(
     'brand',
     'products',
     'ingredients',
+    'ingredientMovements',
     'purchases',
     'productions',
     'preorders',

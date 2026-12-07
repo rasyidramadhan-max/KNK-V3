@@ -43,6 +43,7 @@ function makeSampleState(): AppState {
         costPerUnit: 20,
       },
     ],
+    ingredientMovements: [],
     purchases: [],
     productions: [],
     preorders: [],
@@ -160,6 +161,20 @@ test('mergeCloudPayloadIntoState sanitizes numeric PO IDs and date values from G
       sales: [],
       cashflow: [],
       assets: [],
+      ingredientMovements: [
+        {
+          id: 'MOV-99',
+          date: '2026-12-07T08:00:00.000Z',
+          ingredientId: 'BHN-1',
+          ingredientName: 'Tepung Terigu',
+          unit: 'gr',
+          type: 'keluar',
+          source: 'Penyesuaian Manual',
+          qty: 200,
+          stockAfter: 4800,
+          note: 'Stok opname',
+        },
+      ],
     },
     def,
     def
@@ -171,6 +186,8 @@ test('mergeCloudPayloadIntoState sanitizes numeric PO IDs and date values from G
   assert.equal(res.state.preorders[0].customer, '12345');
   assert.equal(res.state.preorders[0].phone, '812345678');
   assert.equal(res.state.productions[0].poId, '1001');
+  assert.equal(res.state.ingredientMovements.length, 1);
+  assert.equal(res.state.ingredientMovements[0].type, 'keluar');
 });
 
 test('pullFromGoogleSheets fetches with cache-buster and parses Apps Script JSON response', async () => {

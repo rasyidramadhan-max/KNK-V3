@@ -151,6 +151,27 @@ export interface CashflowEntry {
   amount: number;
 }
 
+export type IngredientMovementType = 'masuk' | 'keluar';
+export type IngredientMovementSource =
+  | 'Nota Pembelian'
+  | 'Produksi & BOM'
+  | 'Rollback Produksi'
+  | 'Penyesuaian Manual';
+
+export interface IngredientMovement {
+  id: string;
+  date: string;
+  ingredientId: string;
+  ingredientName: string;
+  unit: string;
+  type: IngredientMovementType;
+  source: IngredientMovementSource | string;
+  qty: number;
+  stockAfter: number;
+  note: string;
+  refId?: string;
+}
+
 export interface Asset {
   id: string;
   name: string;
@@ -166,6 +187,7 @@ export interface AppState {
   brand: BrandConfig;
   products: Product[];
   ingredients: Ingredient[];
+  ingredientMovements: IngredientMovement[];
   purchases: PurchaseNota[];
   productions: ProductionBatch[];
   preorders: PreOrder[];

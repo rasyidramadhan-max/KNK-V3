@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
+import { PWAUpdateToast } from './components/common/PWAUpdateToast';
 import { ToastContainer } from './components/common/ToastContainer';
 import { Header } from './components/layout/Header';
 import { MobileBottomNav } from './components/layout/MobileNav';
@@ -16,6 +17,7 @@ import { PreOrderModal, type PreOrderFormPayload } from './components/modals/Pre
 import { ProductModal } from './components/modals/ProductModal';
 import { PurchaseNotaModal } from './components/modals/PurchaseNotaModal';
 import { ReceiptModal } from './components/modals/ReceiptModal';
+import { StockAdjustModal } from './components/modals/StockAdjustModal';
 import { AccountsView } from './components/views/AccountsView';
 import { AppsScriptView } from './components/views/AppsScriptView';
 import { AssetsView } from './components/views/AssetsView';
@@ -40,6 +42,7 @@ import type {
   CashflowType,
   CloudSyncStatus,
   Ingredient,
+  IngredientMovement,
   OrderLineItem,
   POStatus,
   PaymentMethod,
@@ -82,6 +85,8 @@ import {
   updateCloudUser,
 } from './utils/cloudSync';
 import {
+  applyManualIngredientAdjustment,
+  applyManualProductStockAdjustment,
   applyPOPayment,
   applyPOStatusChange,
   applyPurchaseNota,
@@ -99,9 +104,11 @@ import {
   rollbackProductionBatch,
   safeParseArray,
   safeText,
+  sanitizeIngredientMovementRecord,
   sanitizeOrderItems,
   sanitizePreOrderRecord,
   sanitizeProductionBatchRecord,
+  updateCartItemPrice,
   updateExistingPO,
 } from './utils/erpLogic';
 import { downloadCSV, getProductFallbackImage } from './utils/format';
@@ -292,10 +299,17 @@ function loadInitialState(): AppState {
         location: safeText(a.location, ''),
       }));
 
+    const ingredientMovements: IngredientMovement[] = (
+      Array.isArray(parsed.ingredientMovements) ? parsed.ingredientMovements : []
+    )
+      .map((m) => sanitizeIngredientMovementRecord(m))
+      .filter((m): m is IngredientMovement => m !== null);
+
     return {
       brand,
       products,
       ingredients,
+      ingredientMovements,
       purchases,
       productions,
       preorders,
@@ -367,6 +381,9 @@ export default function App() {
   const [isIngredientModalOpen, setIngredientModalOpen] = useState(false);
   const [isPurchaseNotaOpen, setPurchaseNotaOpen] = useState(false);
   const [preselectIngId, setPreselectIngId] = useState<string | null>(null);
+  const [isStockAdjustModalOpen, setStockAdjustModalOpen] = useState(false);
+  const [adjustingIngredient, setAdjustingIngredient] = useState<Ingredient | null>(null);
+  const [adjustingInitialType, setAdjustingInitialType] = useState<'masuk' | 'keluar'>('masuk');
   const [isCashflowModalOpen, setCashflowModalOpen] = useState(false);
   const [isAssetModalOpen, setAssetModalOpen] = useState(false);
   const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
@@ -746,6 +763,10 @@ export default function App() {
     );
   };
 
+  const handleUpdateCartPrice = (productId: string, nextPrice: number) => {
+    setCart((prev) => updateCartItemPrice(prev, productId, nextPrice));
+  };
+
   const handleCheckoutPOS = (params: {
     customer: string;
     payment: PaymentMethod;
@@ -1045,6 +1066,38 @@ export default function App() {
     notify(`Nota ${res.nota.id} tersimpan & stok bahan bertambah!`, 'success');
   };
 
+  const handleAdjustProductStock = (productId: string, delta: number) => {
+    const res = applyManualProductStockAdjustment(state, { productId, delta });
+    if (!res.ok) {
+      notify(res.error, 'error');
+      return;
+    }
+    commitState(res.nextState, true);
+    notify(
+      `Stok ${res.product.name} disesuaikan menjadi ${res.product.stock} pcs.`,
+      'info'
+    );
+  };
+
+  const handleAdjustIngredientStock = (params: {
+    ingredientId: string;
+    type: 'masuk' | 'keluar';
+    qty: number;
+    note: string;
+  }): boolean => {
+    const res = applyManualIngredientAdjustment(state, params);
+    if (!res.ok) {
+      notify(res.error, 'error');
+      return false;
+    }
+    commitState(res.nextState, true);
+    notify(
+      `Stok ${res.ingredient.name} ${params.type === 'masuk' ? '+' : '-'}${res.movement.qty} ${res.ingredient.unit} (sisa ${res.ingredient.stock} ${res.ingredient.unit}).`,
+      'success'
+    );
+    return true;
+  };
+
   // Cashflow Handlers
   const handleSaveCashflow = (payload: {
     type: CashflowType;
@@ -1124,6 +1177,8 @@ export default function App() {
     setPayingPO(null);
     setIngredientModalOpen(false);
     setPurchaseNotaOpen(false);
+    setStockAdjustModalOpen(false);
+    setAdjustingIngredient(null);
     setCashflowModalOpen(false);
     setAssetModalOpen(false);
     setEditingAsset(null);
@@ -1411,6 +1466,7 @@ export default function App() {
   if (!session) {
     return (
       <ErrorBoundary onReset={() => setAuthError(null)}>
+        <PWAUpdateToast />
         <ToastContainer toasts={toasts} />
         <LoginView
           brand={loginBrand}
@@ -1444,6 +1500,7 @@ export default function App() {
   return (
     <ErrorBoundary onReset={resetOpenModals}>
       <div className={`min-h-screen ${isMobileMode ? 'bg-stone-800' : 'bg-stone-100'}`}>
+      <PWAUpdateToast />
       <ToastContainer toasts={toasts} />
 
       <div
@@ -1513,6 +1570,7 @@ export default function App() {
                 isMobileMode={isMobileMode}
                 onAddToCart={handleAddToCart}
                 onUpdateCartQty={handleUpdateCartQty}
+                onUpdateCartPrice={handleUpdateCartPrice}
                 onClearCart={() => setCart([])}
                 onPrintSale={(s) =>
                   setReceipts([
@@ -1597,6 +1655,7 @@ export default function App() {
                   setProductModalOpen(true);
                 }}
                 onOpenBOMModal={(prod) => setEditingBOMProduct(prod)}
+                onAdjustProductStock={handleAdjustProductStock}
                 onDeleteProduct={handleDeleteProduct}
               />
             )}
@@ -1604,12 +1663,18 @@ export default function App() {
             {effectiveTab === 'ingredients' && (
               <IngredientsView
                 ingredients={state.ingredients}
+                movements={state.ingredientMovements}
                 purchases={state.purchases}
                 isMobileMode={isMobileMode}
                 onOpenNewIngredient={() => setIngredientModalOpen(true)}
                 onOpenPurchaseNota={(ingId) => {
                   setPreselectIngId(ingId || null);
                   setPurchaseNotaOpen(true);
+                }}
+                onOpenStockAdjust={(ing, initialType = 'masuk') => {
+                  setAdjustingIngredient(ing || null);
+                  setAdjustingInitialType(initialType);
+                  setStockAdjustModalOpen(true);
                 }}
                 onDeleteIngredient={handleDeleteIngredient}
               />
@@ -1780,6 +1845,18 @@ export default function App() {
         onClose={() => setPurchaseNotaOpen(false)}
         onSave={handleSavePurchaseNota}
         onNotify={notify}
+      />
+
+      <StockAdjustModal
+        isOpen={isStockAdjustModalOpen}
+        ingredients={state.ingredients}
+        initialIngredient={adjustingIngredient}
+        initialType={adjustingInitialType}
+        onClose={() => {
+          setStockAdjustModalOpen(false);
+          setAdjustingIngredient(null);
+        }}
+        onSubmit={handleAdjustIngredientStock}
       />
 
       <CashflowModal

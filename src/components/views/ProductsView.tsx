@@ -7,6 +7,7 @@ interface ProductsViewProps {
   isMobileMode?: boolean;
   onOpenProductModal: (product?: Product) => void;
   onOpenBOMModal: (product: Product) => void;
+  onAdjustProductStock: (productId: string, delta: number) => void;
   onDeleteProduct: (product: Product) => void;
 }
 
@@ -15,6 +16,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   isMobileMode = false,
   onOpenProductModal,
   onOpenBOMModal,
+  onAdjustProductStock,
   onDeleteProduct,
 }) => {
   return (
@@ -23,7 +25,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         <div className="min-w-0">
           <h3 className="font-bold text-stone-900 text-xs sm:text-sm">Daftar Produk Bakery</h3>
           <p className="text-[11px] text-stone-500 truncate">
-            Foto produk, HPP, harga jual, dan resep BOM
+            Foto produk, HPP, harga jual, stok manual (+/-), dan resep BOM
           </p>
         </div>
         <button
@@ -87,29 +89,53 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100">
-                  <button
-                    type="button"
-                    onClick={() => onOpenBOMModal(p)}
-                    className="px-2.5 py-1 rounded-lg bg-bakery-50 text-bakery-800 text-[11px] font-semibold"
-                  >
-                    Resep BOM
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenProductModal(p)}
-                    className="px-2.5 py-1 rounded-lg bg-stone-100 text-stone-700 text-[11px] font-semibold"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteProduct(p)}
-                    aria-label={`Hapus produk ${p.name}`}
-                    className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-semibold"
-                  >
-                    Hapus
-                  </button>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-stone-100">
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={p.stock <= 0}
+                      onClick={() => onAdjustProductStock(p.id, -1)}
+                      aria-label={`Kurangi stok ${p.name}`}
+                      className="w-7 h-7 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 disabled:opacity-40 font-bold text-xs text-stone-700"
+                    >
+                      -
+                    </button>
+                    <span className="px-1.5 text-[11px] font-bold text-stone-700">
+                      {p.stock}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onAdjustProductStock(p.id, 1)}
+                      aria-label={`Tambah stok ${p.name}`}
+                      className="w-7 h-7 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 font-bold text-xs text-stone-700"
+                    >
+                      +
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenBOMModal(p)}
+                      className="px-2.5 py-1 rounded-lg bg-bakery-50 text-bakery-800 text-[11px] font-semibold"
+                    >
+                      Resep BOM
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProductModal(p)}
+                      className="px-2.5 py-1 rounded-lg bg-stone-100 text-stone-700 text-[11px] font-semibold"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteProduct(p)}
+                      aria-label={`Hapus produk ${p.name}`}
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-semibold"
+                    >
+                      Hapus
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -175,13 +201,32 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         {formatRupiah(p.price)}
                       </td>
                       <td className="py-3 px-4 text-center">
-                        <span
-                          className={`text-xs font-bold ${
-                            p.stock > 5 ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
-                        >
-                          {p.stock}
-                        </span>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={p.stock <= 0}
+                            onClick={() => onAdjustProductStock(p.id, -1)}
+                            aria-label={`Kurangi stok ${p.name}`}
+                            className="w-6 h-6 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 disabled:opacity-40 font-bold text-xs text-stone-700"
+                          >
+                            -
+                          </button>
+                          <span
+                            className={`min-w-[2rem] text-center text-xs font-bold ${
+                              p.stock > 5 ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {p.stock}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onAdjustProductStock(p.id, 1)}
+                            aria-label={`Tambah stok ${p.name}`}
+                            className="w-6 h-6 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 font-bold text-xs text-stone-700"
+                          >
+                            +
+                          </button>
+                        </div>
                       </td>
                       <td className="py-3 px-5 text-right whitespace-nowrap space-x-2.5">
                         <button

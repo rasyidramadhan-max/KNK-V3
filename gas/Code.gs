@@ -14,6 +14,7 @@ function initSheets() {
   getOrCreateSheet(ss, "Profil", ["Nama", "Subtitle", "Alamat", "Logo"]);
   getOrCreateSheet(ss, "Produk", ["ID", "FotoURL", "Nama", "Kategori", "HPP", "HargaJual", "Stok", "BOM"]);
   getOrCreateSheet(ss, "BahanBaku", ["ID", "Nama", "Satuan", "Stok", "StokMin", "HargaSatuan"]);
+  getOrCreateSheet(ss, "MutasiBahan", ["ID", "Tanggal", "IDBahan", "NamaBahan", "Satuan", "Tipe", "Sumber", "Jumlah", "StokAkhir", "RefID", "Catatan"]);
   getOrCreateSheet(ss, "NotaPembelian", ["NoNota", "Tanggal", "Supplier", "Ongkir", "TotalNota", "DetailItem"]);
   getOrCreateSheet(ss, "Produksi", ["IDBatch", "Tanggal", "IDProduk", "NamaProduk", "Qty", "TotalHPP", "IDPO", "Catatan", "BahanTerpakai"]);
   getOrCreateSheet(ss, "PreOrder", ["IDPO", "TanggalOrder", "TanggalAmbil", "Pelanggan", "NoHP", "Status", "Subtotal", "Diskon", "Total", "Terbayar", "Catatan", "DetailItem", "RiwayatBayar", "Ongkir", "StokTerpotong"]);
@@ -216,6 +217,21 @@ function doGet(e) {
           stock: Number(r[3]) || 0,
           minStock: Number(r[4]) || 0,
           costPerUnit: Number(r[5]) || 0
+        };
+      }),
+      ingredientMovements: readTable(ss.getSheetByName("MutasiBahan"), function(r) {
+        return {
+          id: asText(r[0], ""),
+          date: asText(r[1], ""),
+          ingredientId: asText(r[2], ""),
+          ingredientName: asText(r[3], "Bahan"),
+          unit: asText(r[4], "unit"),
+          type: asText(r[5], "keluar") === "masuk" ? "masuk" : "keluar",
+          source: asText(r[6], "Penyesuaian Manual"),
+          qty: Number(r[7]) || 0,
+          stockAfter: Number(r[8]) || 0,
+          refId: asText(r[9], ""),
+          note: asText(r[10], "")
         };
       }),
       purchases: readTable(ss.getSheetByName("NotaPembelian"), function(r) {
@@ -539,6 +555,9 @@ function doPost(e) {
       );
       overwriteSheet(ss.getSheetByName("BahanBaku"), ["ID", "Nama", "Satuan", "Stok", "StokMin", "HargaSatuan"],
         (p.ingredients || []).map(function(x) { return [x.id, x.name, x.unit, x.stock, x.minStock, x.costPerUnit]; })
+      );
+      overwriteSheet(ss.getSheetByName("MutasiBahan"), ["ID", "Tanggal", "IDBahan", "NamaBahan", "Satuan", "Tipe", "Sumber", "Jumlah", "StokAkhir", "RefID", "Catatan"],
+        (p.ingredientMovements || []).map(function(x) { return [x.id, x.date, x.ingredientId, x.ingredientName, x.unit, x.type, x.source, x.qty, x.stockAfter, x.refId || "", x.note || ""]; })
       );
       overwriteSheet(ss.getSheetByName("NotaPembelian"), ["NoNota", "Tanggal", "Supplier", "Ongkir", "TotalNota", "DetailItem"],
         (p.purchases || []).map(function(x) { return [x.id, x.date, x.supplier, x.extraFee || 0, x.total, JSON.stringify(x.items || [])]; })

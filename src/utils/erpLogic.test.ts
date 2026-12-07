@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { AppState, PreOrder } from '../types/erp';
 import {
   aggregateMultiplePOItems,
+  applyManualIngredientAdjustment,
+  applyManualProductStockAdjustment,
   applyPOPayment,
   applyPOStatusChange,
   applyPurchaseNota,
@@ -28,6 +30,7 @@ import {
   safeParseArray,
   sanitizePreOrderRecord,
   sanitizeProductionBatchRecord,
+  updateCartItemPrice,
   updateExistingPO,
 } from './erpLogic';
 import { formatDate } from './format';
@@ -59,6 +62,7 @@ function createFixtureState(): AppState {
       { id: 'BHN-01', name: 'Tepung', unit: 'kg', stock: 5, minStock: 2, costPerUnit: 15000 },
       { id: 'BHN-02', name: 'Butter', unit: 'kg', stock: 2, minStock: 1, costPerUnit: 160000 },
     ],
+    ingredientMovements: [],
     purchases: [],
     productions: [],
     preorders: [
@@ -677,3 +681,145 @@ test('parsePOIds, getPOProductionProgress, aggregateMultiplePOItems, and applyPO
   assert.equal(reverted.stockAction, 'restored');
   assert.equal(reverted.nextState.products[0].stock, 10);
 });
+
+test('applyManualIngredientAdjustment and automatic purchase/production/rollback movements maintain full ingredient ledger', () => {
+  const base = createFixtureState();
+
+  // 1) Manual add (+)
+  const addRes = applyManualIngredientAdjustment(base, {
+    ingredientId: 'BHN-01',
+    type: 'masuk',
+    qty: 3.5,
+    note: 'Stok Opname Masuk',
+    nowIso: '2026-12-07T08:00:00.000Z',
+    movementId: 'MOV-ADD',
+  });
+  assert.equal(addRes.ok, true);
+  if (!addRes.ok) return;
+  assert.equal(addRes.nextState.ingredients[0].stock, 8.5);
+  assert.equal(addRes.nextState.ingredientMovements.length, 1);
+  assert.equal(addRes.movement.type, 'masuk');
+  assert.equal(addRes.movement.source, 'Penyesuaian Manual');
+  assert.equal(addRes.movement.stockAfter, 8.5);
+
+  // 2) Manual subtract (-) exceeding available stock fails cleanly
+  const overOut = applyManualIngredientAdjustment(addRes.nextState, {
+    ingredientId: 'BHN-01',
+    type: 'keluar',
+    qty: 50,
+    note: 'Terlalu banyak',
+  });
+  assert.equal(overOut.ok, false);
+
+  // 3) Valid manual subtract (-)
+  const subRes = applyManualIngredientAdjustment(addRes.nextState, {
+    ingredientId: 'BHN-01',
+    type: 'keluar',
+    qty: 1.5,
+    note: 'Bahan Tumpah',
+    movementId: 'MOV-SUB',
+  });
+  assert.equal(subRes.ok, true);
+  if (!subRes.ok) return;
+  assert.equal(subRes.nextState.ingredients[0].stock, 7);
+  assert.equal(subRes.nextState.ingredientMovements[0].type, 'keluar');
+  assert.equal(subRes.nextState.ingredientMovements[0].stockAfter, 7);
+
+  // 4) Purchase nota logs 'masuk'
+  const purRes = applyPurchaseNota(subRes.nextState, {
+    notaNo: 'NOTA-77',
+    date: '2026-12-07',
+    supplier: 'TBK Jaya',
+    extraFee: 0,
+    items: [
+      {
+        ingredientId: 'BHN-01',
+        name: 'Tepung',
+        unit: 'kg',
+        qty: 3,
+        actualTotal: 45000,
+        unitCost: 15000,
+      },
+    ],
+    updatePrice: false,
+    recordCashflow: false,
+  });
+  assert.equal(purRes.ok, true);
+  if (!purRes.ok) return;
+  assert.equal(purRes.nextState.ingredients[0].stock, 10);
+  assert.equal(purRes.nextState.ingredientMovements[0].source, 'Nota Pembelian');
+  assert.equal(purRes.nextState.ingredientMovements[0].type, 'masuk');
+  assert.equal(purRes.nextState.ingredientMovements[0].stockAfter, 10);
+
+  // 5) Production logs 'keluar' for used materials, rollback logs 'masuk'
+  const prodRes = executeProductionBatch(purRes.nextState, {
+    productId: 'PRD-01',
+    qty: 5,
+    batchId: 'BCH-MOV',
+  });
+  assert.equal(prodRes.ok, true);
+  if (!prodRes.ok) return;
+  const prodMovements = prodRes.nextState.ingredientMovements.filter(
+    (m) => m.source === 'Produksi & BOM'
+  );
+  assert.equal(prodMovements.length, 2);
+  assert.equal(prodMovements[0].type, 'keluar');
+
+  const rbState = rollbackProductionBatch(prodRes.nextState, 'BCH-MOV');
+  const rbMovements = rbState.ingredientMovements.filter(
+    (m) => m.source === 'Rollback Produksi'
+  );
+  assert.equal(rbMovements.length, 2);
+  assert.equal(rbMovements[0].type, 'masuk');
+  assert.equal(rbState.ingredients[0].stock, 10);
+
+  // 6) Backup round-trip preserves ingredientMovements
+  const bundle = createBackupBundle({ state: rbState });
+  const parsed = parseBackupPayload(JSON.stringify(bundle), base);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.state.ingredientMovements.length, rbState.ingredientMovements.length);
+  }
+});
+
+test('applyManualProductStockAdjustment and updateCartItemPrice keep master prices intact during temporary POS edits', () => {
+  const base = createFixtureState();
+
+  const plusProd = applyManualProductStockAdjustment(base, { productId: 'PRD-01', delta: 4 });
+  assert.equal(plusProd.ok, true);
+  if (!plusProd.ok) return;
+  assert.equal(plusProd.product.stock, 14);
+
+  const minusProd = applyManualProductStockAdjustment(plusProd.nextState, {
+    productId: 'PRD-01',
+    delta: -4,
+  });
+  assert.equal(minusProd.ok, true);
+  if (!minusProd.ok) return;
+  assert.equal(minusProd.product.stock, 10);
+
+  const zeroFail = applyManualProductStockAdjustment(minusProd.nextState, {
+    productId: 'PRD-01',
+    delta: -99,
+  });
+  assert.equal(zeroFail.ok, false);
+
+  // Temporary price override in POS cart does NOT change product catalog price
+  const initialCart = [{ id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 2 }];
+  const discountedCart = updateCartItemPrice(initialCart, 'PRD-01', 19500);
+  assert.equal(discountedCart[0].price, 19500);
+
+  const checkout = checkoutCart(minusProd.nextState, {
+    items: discountedCart,
+    customer: 'Ani',
+    payment: 'Tunai',
+    discount: 0,
+    cashReceived: 50000,
+    invId: 'INV-TMP',
+  });
+  assert.equal(checkout.ok, true);
+  if (!checkout.ok) return;
+  assert.equal(checkout.sale.total, 39000);
+  assert.equal(checkout.nextState.products[0].price, 24000); // master price untouched
+});
+

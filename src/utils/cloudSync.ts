@@ -53,11 +53,14 @@ export function mergeCloudPayloadIntoState(
   const hasSales = Array.isArray(data.sales) && data.sales.length > 0;
   const hasCashflow = Array.isArray(data.cashflow) && data.cashflow.length > 0;
   const hasAssets = Array.isArray(data.assets) && data.assets.length > 0;
+  const hasIngredientMovements =
+    Array.isArray(data.ingredientMovements) && data.ingredientMovements.length > 0;
 
   const isSheetEmpty =
     !hasBrand &&
     !hasProducts &&
     !hasIngredients &&
+    !hasIngredientMovements &&
     !hasPreorders &&
     !hasSales &&
     !hasCashflow &&
@@ -72,6 +75,7 @@ export function mergeCloudPayloadIntoState(
     brand: currentState.brand,
     products: hasProducts ? defaults.products : currentState.products,
     ingredients: hasIngredients ? defaults.ingredients : currentState.ingredients,
+    ingredientMovements: currentState.ingredientMovements || [],
     assets: hasAssets ? defaults.assets : currentState.assets,
   };
 
@@ -79,6 +83,9 @@ export function mergeCloudPayloadIntoState(
     brand: hasBrand ? data.brand : currentState.brand,
     products: hasProducts ? data.products : currentState.products,
     ingredients: hasIngredients ? data.ingredients : currentState.ingredients,
+    ingredientMovements: Array.isArray(data.ingredientMovements)
+      ? data.ingredientMovements
+      : currentState.ingredientMovements || [],
     purchases: Array.isArray(data.purchases) ? data.purchases : [],
     productions: Array.isArray(data.productions) ? data.productions : [],
     preorders: Array.isArray(data.preorders) ? data.preorders : [],

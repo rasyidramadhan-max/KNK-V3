@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Pencil, Search, ShoppingBag, Trash2, X } from 'lucide-react';
+import { Check, Pencil, RotateCcw, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import type { OrderLineItem, PaymentMethod, PreOrder, Product } from '../../types/erp';
 import {
   calculatePOTotals,
@@ -54,11 +54,15 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
   const [shippingFee, setShippingFee] = useState('0');
   const [dp, setDp] = useState('0');
   const [dpMethod, setDpMethod] = useState<PaymentMethod>('Transfer');
+  const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
+  const [editingPriceValue, setEditingPriceValue] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
     setSearch('');
     setCategory('Semua');
+    setEditingPriceId(null);
+    setEditingPriceValue('');
     if (editingPO) {
       const inferredOngkir =
         editingPO.shippingFee !== undefined
@@ -166,6 +170,25 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
     const parsed = Math.floor(Number(rawVal));
     if (!Number.isFinite(parsed) || parsed <= 0) return;
     setItems((prev) => prev.map((it) => (it.id === productId ? { ...it, qty: parsed } : it)));
+  };
+
+  const handleSetItemPrice = (productId: string, nextPrice: number) => {
+    if (!Number.isFinite(nextPrice) || nextPrice < 0) return;
+    const cleanPrice = Math.round(nextPrice);
+    setItems((prev) => prev.map((it) => (it.id === productId ? { ...it, price: cleanPrice } : it)));
+  };
+
+  const startEditingPrice = (it: OrderLineItem) => {
+    setEditingPriceId(it.id);
+    setEditingPriceValue(String(it.price));
+  };
+
+  const commitEditingPrice = (productId: string) => {
+    const parsed = Number(editingPriceValue);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      handleSetItemPrice(productId, parsed);
+    }
+    setEditingPriceId(null);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -371,56 +394,142 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
                       Klik foto produk untuk menambah item Pre-Order
                     </p>
                   ) : (
-                    items.map((it) => (
-                      <div
-                        key={it.id}
-                        className="flex items-center justify-between gap-2 bg-stone-50 p-2 rounded-xl border border-stone-100"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="font-bold text-stone-900 text-xs truncate">{it.name}</p>
-                          <p className="text-[11px] text-stone-500 tabular-nums">
-                            {formatRupiah(it.price)} ·{' '}
-                            <strong className="text-stone-700">
-                              {formatRupiah(Number(it.price) * Number(it.qty))}
-                            </strong>
-                          </p>
+                    items.map((it) => {
+                      const masterProd = safeProducts.find((p) => p.id === it.id);
+                      const isTempPrice =
+                        masterProd !== undefined && Number(it.price) !== Number(masterProd.price);
+                      const isEditingThisPrice = editingPriceId === it.id;
+
+                      return (
+                        <div
+                          key={it.id}
+                          className="bg-stone-50 p-2 rounded-xl border border-stone-100 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-stone-900 text-xs truncate">{it.name}</p>
+                              {!isEditingThisPrice && (
+                                <div className="flex items-center gap-1.5 flex-wrap tabular-nums text-[11px]">
+                                  <span
+                                    className={
+                                      isTempPrice ? 'text-amber-700 font-semibold' : 'text-stone-500'
+                                    }
+                                  >
+                                    {formatRupiah(it.price)}
+                                  </span>
+                                  <span className="text-stone-400">·</span>
+                                  <strong className="text-stone-700">
+                                    {formatRupiah(Number(it.price) * Number(it.qty))}
+                                  </strong>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditingPrice(it)}
+                                    aria-label={`Edit harga sementara PO ${it.name}`}
+                                    className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-bakery-700 hover:underline"
+                                  >
+                                    <Pencil className="w-2.5 h-2.5" />
+                                    <span>Ubah</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleDeltaQty(it.id, -1)}
+                                aria-label={`Kurangi jumlah PO ${it.name}`}
+                                className="w-7 h-7 rounded-lg bg-white border border-stone-200 font-bold text-xs hover:bg-stone-100"
+                              >
+                                -
+                              </button>
+                              <input
+                                type="number"
+                                min="1"
+                                aria-label={`Jumlah PO ${it.name}`}
+                                value={it.qty}
+                                onChange={(e) => handleSetQty(it.id, e.target.value)}
+                                className="w-11 h-7 rounded-lg bg-white border border-stone-200 text-center font-bold text-xs tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleDeltaQty(it.id, 1)}
+                                aria-label={`Tambah jumlah PO ${it.name}`}
+                                className="w-7 h-7 rounded-lg bg-white border border-stone-200 font-bold text-xs hover:bg-stone-100"
+                              >
+                                +
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setItems((prev) => prev.filter((x) => x.id !== it.id))
+                                }
+                                aria-label={`Hapus ${it.name}`}
+                                className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {isEditingThisPrice && (
+                            <div className="flex items-center gap-1.5 pt-0.5">
+                              <input
+                                type="number"
+                                min="0"
+                                aria-label={`Harga sementara PO ${it.name}`}
+                                value={editingPriceValue}
+                                onChange={(e) => setEditingPriceValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    commitEditingPrice(it.id);
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setEditingPriceId(null);
+                                  }
+                                }}
+                                className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-bakery-400 bg-white text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => commitEditingPrice(it.id)}
+                                aria-label={`Simpan harga sementara PO ${it.name}`}
+                                className="px-2 py-1 rounded-lg bg-bakery-600 hover:bg-bakery-700 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>OK</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingPriceId(null)}
+                                aria-label={`Batal edit harga PO ${it.name}`}
+                                className="p-1 rounded-lg bg-white border border-stone-200 text-stone-500 hover:text-stone-800"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+
+                          {isTempPrice && !isEditingThisPrice && masterProd && (
+                            <div className="flex items-center justify-between gap-2 text-[10px] text-amber-800 bg-amber-50/80 px-2 py-1 rounded-lg tabular-nums">
+                              <span>
+                                Harga sementara (normal {formatRupiah(masterProd.price)})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleSetItemPrice(it.id, Number(masterProd.price))
+                                }
+                                className="inline-flex items-center gap-0.5 font-bold text-amber-900 hover:underline shrink-0"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" />
+                                <span>Reset</span>
+                              </button>
+                            </div>
+                          )}
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleDeltaQty(it.id, -1)}
-                            aria-label={`Kurangi jumlah PO ${it.name}`}
-                            className="w-7 h-7 rounded-lg bg-white border border-stone-200 font-bold text-xs hover:bg-stone-100"
-                          >
-                            -
-                          </button>
-                          <input
-                            type="number"
-                            min="1"
-                            aria-label={`Jumlah PO ${it.name}`}
-                            value={it.qty}
-                            onChange={(e) => handleSetQty(it.id, e.target.value)}
-                            className="w-11 h-7 rounded-lg bg-white border border-stone-200 text-center font-bold text-xs tabular-nums"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleDeltaQty(it.id, 1)}
-                            aria-label={`Tambah jumlah PO ${it.name}`}
-                            className="w-7 h-7 rounded-lg bg-white border border-stone-200 font-bold text-xs hover:bg-stone-100"
-                          >
-                            +
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setItems((prev) => prev.filter((x) => x.id !== it.id))}
-                            aria-label={`Hapus ${it.name}`}
-                            className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
