@@ -227,6 +227,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="bg-white rounded-2xl border border-stone-200/80 p-3.5 sm:p-4 flex items-center justify-between gap-3">
             <div>
               <p className="text-[11px] sm:text-xs font-semibold text-stone-500">
+                Total Nilai Bahan Baku
+              </p>
+              <p className="text-base sm:text-lg font-extrabold text-stone-900 mt-0.5 tabular-nums">
+                {formatRupiah(metrics.totalIngredientValue)}
+              </p>
+            </div>
+            {canIngredients && (
+              <button
+                type="button"
+                onClick={() => onNavigate('ingredients')}
+                className="px-3 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-xs font-semibold text-stone-700 transition whitespace-nowrap"
+              >
+                Kelola Bahan
+              </button>
+            )}
+          </div>
+
+          <div className="bg-white rounded-2xl border border-stone-200/80 p-3.5 sm:p-4 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] sm:text-xs font-semibold text-stone-500">
                 Total Nilai Aset Peralatan
               </p>
               <p className="text-base sm:text-lg font-extrabold text-stone-900 mt-0.5 tabular-nums">

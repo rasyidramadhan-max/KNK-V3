@@ -1173,6 +1173,29 @@ export function computeProfitLossMetrics(cashflow: CashflowEntry[]): ProfitLossM
   };
 }
 
+export function getIngredientStockValue(
+  ing: Pick<Ingredient, 'stock' | 'costPerUnit'>
+): number {
+  const stock = Math.max(0, Number(ing.stock) || 0);
+  const cost = Math.max(0, Number(ing.costPerUnit) || 0);
+  return Math.round(stock * cost);
+}
+
+export function computeIngredientMetrics(ingredients: Ingredient[]) {
+  const safeIngredients = Array.isArray(ingredients) ? ingredients : [];
+  const totalValue = safeIngredients.reduce((acc, ing) => acc + getIngredientStockValue(ing), 0);
+  const lowStockCount = safeIngredients.filter(
+    (ing) => (Number(ing.stock) || 0) <= (Number(ing.minStock) || 0)
+  ).length;
+  const outOfStockCount = safeIngredients.filter((ing) => (Number(ing.stock) || 0) <= 0).length;
+  return {
+    totalValue,
+    totalItems: safeIngredients.length,
+    lowStockCount,
+    outOfStockCount,
+  };
+}
+
 export function computeDashboardMetrics(state: AppState) {
   const cashIn = state.cashflow
     .filter((c) => c.type === 'masuk')
@@ -1192,6 +1215,7 @@ export function computeDashboardMetrics(state: AppState) {
     (sum, a) => sum + Number(a.price) * Number(a.qty),
     0
   );
+  const ingredientMetrics = computeIngredientMetrics(state.ingredients || []);
   const lowStockIngredients = state.ingredients.filter(
     (i) => Number(i.stock) <= Number(i.minStock)
   );
@@ -1204,6 +1228,7 @@ export function computeDashboardMetrics(state: AppState) {
     unpaidPOCount: unpaidPOs.length,
     totalReceivable,
     totalAssetValue,
+    totalIngredientValue: ingredientMetrics.totalValue,
     lowStockIngredients,
   };
 }

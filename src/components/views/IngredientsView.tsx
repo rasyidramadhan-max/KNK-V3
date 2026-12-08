@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, ReceiptText, SlidersHorizontal } from 'lucide-react';
 import type { Ingredient, IngredientMovement, PurchaseNota } from '../../types/erp';
+import { computeIngredientMetrics, getIngredientStockValue } from '../../utils/erpLogic';
 import { formatDate, formatRupiah, getIngredientFallbackImage } from '../../utils/format';
 
 interface IngredientsViewProps {
@@ -34,6 +35,8 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
     [movements]
   );
 
+  const ingredientMetrics = useMemo(() => computeIngredientMetrics(ingredients), [ingredients]);
+
   const inCount = useMemo(
     () => safeMovements.filter((m) => m.type === 'masuk').length,
     [safeMovements]
@@ -55,6 +58,69 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
 
   return (
     <div className="space-y-3.5 sm:space-y-5">
+      {/* Ingredient Valuation Summary Cards */}
+      <div
+        className={`grid gap-2.5 sm:gap-3.5 ${
+          isMobileMode ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'
+        }`}
+      >
+        <div
+          className={`${
+            isMobileMode ? 'col-span-2' : 'col-span-2 sm:col-span-1'
+          } bg-white rounded-2xl p-3 sm:p-4 border border-stone-200/80`}
+        >
+          <p className="text-[11px] sm:text-xs font-semibold text-stone-500">
+            Total Nilai Bahan Baku
+          </p>
+          <p className="text-base sm:text-2xl font-extrabold text-stone-900 mt-0.5 sm:mt-1 tabular-nums">
+            {formatRupiah(ingredientMetrics.totalValue)}
+          </p>
+          <p className="text-[10px] sm:text-[11px] text-stone-400 mt-0.5 truncate">
+            Nilai stok bahan berdasarkan harga satuan
+          </p>
+        </div>
+
+        <div className="bg-bakery-50 rounded-2xl p-3 sm:p-4 border border-bakery-200">
+          <p className="text-[11px] sm:text-xs font-semibold text-bakery-800">Jenis Bahan Baku</p>
+          <p className="text-base sm:text-2xl font-extrabold text-bakery-900 mt-0.5 sm:mt-1 tabular-nums">
+            {ingredientMetrics.totalItems} Bahan
+          </p>
+          <p className="text-[10px] sm:text-[11px] text-bakery-700 mt-0.5 truncate">
+            Aktif di inventaris dapur
+          </p>
+        </div>
+
+        <div
+          className={`rounded-2xl p-3 sm:p-4 border ${
+            ingredientMetrics.lowStockCount > 0
+              ? 'bg-amber-50 border-amber-200'
+              : 'bg-emerald-50 border-emerald-200'
+          }`}
+        >
+          <p
+            className={`text-[11px] sm:text-xs font-semibold ${
+              ingredientMetrics.lowStockCount > 0 ? 'text-amber-800' : 'text-emerald-800'
+            }`}
+          >
+            Perlu Restok
+          </p>
+          <p
+            className={`text-base sm:text-2xl font-extrabold mt-0.5 sm:mt-1 tabular-nums ${
+              ingredientMetrics.lowStockCount > 0 ? 'text-amber-900' : 'text-emerald-900'
+            }`}
+          >
+            {ingredientMetrics.lowStockCount} Bahan
+          </p>
+          <p
+            className={`text-[10px] sm:text-[11px] mt-0.5 truncate ${
+              ingredientMetrics.lowStockCount > 0 ? 'text-amber-700' : 'text-emerald-700'
+            }`}
+          >
+            {ingredientMetrics.lowStockCount > 0 ? 'Di bawah batas minimum' : 'Semua stok aman'}
+          </p>
+        </div>
+      </div>
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white p-3.5 sm:p-4 rounded-2xl border border-stone-200/80">
         <div>
           <h3 className="font-bold text-stone-900 text-xs sm:text-sm">Stok Bahan Baku Dapur</h3>
@@ -100,6 +166,7 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
           ingredients.map((i) => {
             const low = Number(i.stock) <= Number(i.minStock);
             const fallback = getIngredientFallbackImage(i.name, i.unit);
+            const itemValue = getIngredientStockValue(i);
             return (
               <div
                 key={i.id}
@@ -126,10 +193,15 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
                         {i.stock} {i.unit}
                       </span>
                     </div>
-                    <p className="text-[11px] text-stone-500 mt-0.5">
-                      {formatRupiah(i.costPerUnit)} / {i.unit} · Min {i.minStock}
-                      {low ? ' · Menipis' : ''}
-                    </p>
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      <p className="text-[11px] text-stone-500 truncate">
+                        {formatRupiah(i.costPerUnit)} / {i.unit} · Min {i.minStock}
+                        {low ? ' · Menipis' : ''}
+                      </p>
+                      <span className="text-[11px] font-bold text-stone-800 shrink-0">
+                        {formatRupiah(itemValue)}
+                      </span>
+                    </div>
                   </div>
                 </div>
                 <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-stone-100 flex-wrap">
@@ -184,14 +256,15 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
               <tr className="bg-stone-50 text-[11px] text-stone-500 border-b border-stone-200">
                 <th className="py-3 px-5 font-semibold">Bahan Baku</th>
                 <th className="py-3 px-4 font-semibold text-center">Stok Saat Ini</th>
-                <th className="py-3 px-4 font-semibold text-right">Harga Satuan Terakhir</th>
+                <th className="py-3 px-4 font-semibold text-right">Harga Satuan</th>
+                <th className="py-3 px-4 font-semibold text-right">Nilai Bahan</th>
                 <th className="py-3 px-5 font-semibold text-right">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100 tabular-nums">
               {ingredients.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-8 text-center text-xs text-stone-400">
+                  <td colSpan={5} className="py-8 text-center text-xs text-stone-400">
                     Belum ada data bahan baku.
                   </td>
                 </tr>
@@ -199,6 +272,7 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
                 ingredients.map((i) => {
                   const low = Number(i.stock) <= Number(i.minStock);
                   const fallback = getIngredientFallbackImage(i.name, i.unit);
+                  const itemValue = getIngredientStockValue(i);
                   return (
                     <tr key={i.id} className="hover:bg-stone-50">
                       <td className="py-3 px-5">
@@ -230,8 +304,11 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
                           {i.stock} {i.unit}
                         </span>
                       </td>
-                      <td className="py-3 px-4 text-right text-xs font-semibold text-stone-700">
+                      <td className="py-3 px-4 text-right text-xs font-semibold text-stone-700 whitespace-nowrap">
                         {formatRupiah(i.costPerUnit)} / {i.unit}
+                      </td>
+                      <td className="py-3 px-4 text-right text-xs font-extrabold text-stone-900 whitespace-nowrap">
+                        {formatRupiah(itemValue)}
                       </td>
                       <td className="py-3 px-5 text-right whitespace-nowrap space-x-2">
                         <button
@@ -271,6 +348,19 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
                 })
               )}
             </tbody>
+            {ingredients.length > 0 && (
+              <tfoot>
+                <tr className="bg-stone-50/90 border-t border-stone-200 tabular-nums">
+                  <td colSpan={3} className="py-3 px-5 text-right text-xs font-bold text-stone-600">
+                    Total Nilai Bahan Baku
+                  </td>
+                  <td className="py-3 px-4 text-right text-sm font-extrabold text-stone-900 whitespace-nowrap">
+                    {formatRupiah(ingredientMetrics.totalValue)}
+                  </td>
+                  <td />
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       </div>

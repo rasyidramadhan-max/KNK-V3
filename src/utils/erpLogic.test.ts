@@ -17,9 +17,11 @@ import {
   checkoutCart,
   computeAssetMetrics,
   computeDashboardMetrics,
+  computeIngredientMetrics,
   computeProfitLossMetrics,
   createBackupBundle,
   executeProductionBatch,
+  getIngredientStockValue,
   getPOProductionProgress,
   isDividendCategory,
   normalizePOPayments,
@@ -273,11 +275,23 @@ test('computeDashboardMetrics, computeAssetMetrics, and CSV builders return expe
   assert.equal(dash.unpaidPOCount, 1);
   assert.equal(dash.totalReceivable, 140000);
   assert.equal(dash.totalAssetValue, 13000000);
+  assert.equal(dash.totalIngredientValue, 395000);
 
   const assetMetrics = computeAssetMetrics(state.assets);
   assert.equal(assetMetrics.totalUnits, 3);
   assert.equal(assetMetrics.goodUnits, 2);
   assert.equal(assetMetrics.issueUnits, 1);
+
+  const ingMetrics = computeIngredientMetrics([
+    ...state.ingredients,
+    { id: 'BHN-03', name: 'Cokelat', unit: 'kg', stock: 1.5, minStock: 2, costPerUnit: 140000 },
+    { id: 'BHN-04', name: 'Garam', unit: 'gr', stock: -5, minStock: 10, costPerUnit: 50 },
+  ]);
+  assert.equal(getIngredientStockValue({ stock: 1.5, costPerUnit: 140000 }), 210000);
+  assert.equal(ingMetrics.totalValue, 605000);
+  assert.equal(ingMetrics.totalItems, 4);
+  assert.equal(ingMetrics.lowStockCount, 2);
+  assert.equal(ingMetrics.outOfStockCount, 1);
 
   assert.ok(buildCashflowCSV(state.cashflow).includes('DP Pre-Order'));
   assert.ok(buildAssetsCSV(state.assets).includes('Oven Deck'));
