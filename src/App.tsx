@@ -1709,6 +1709,8 @@ export default function App() {
             {effectiveTab === 'cashflow' && (
               <CashflowView
                 cashflow={state.cashflow}
+                sales={state.sales}
+                preorders={state.preorders}
                 isMobileMode={isMobileMode}
                 onOpenNewCashflow={() => setCashflowModalOpen(true)}
                 onExportCSV={() => {

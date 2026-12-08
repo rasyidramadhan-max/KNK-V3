@@ -17,6 +17,7 @@ import {
   checkoutCart,
   computeAssetMetrics,
   computeDashboardMetrics,
+  computeGopayComparison,
   computeIngredientMetrics,
   computeProfitLossMetrics,
   createBackupBundle,
@@ -870,5 +871,160 @@ test('sanitizeAppState and parseBackupPayload preserve ingredient images and fal
   );
   assert.equal(sanitizedWithoutImg.ingredients[0].image, '');
 });
+
+test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual GoPay cashflow without double counting, and calculates Rupiah difference', () => {
+  const base = createFixtureState();
+  const state: AppState = {
+    ...base,
+    sales: [
+      {
+        id: 'INV-201',
+        date: '2026-12-08T08:00:00',
+        customer: 'Budi',
+        payment: 'QRIS',
+        subtotal: 93000,
+        discount: 0,
+        total: 93000,
+        items: [],
+      },
+      {
+        id: 'INV-202',
+        date: '2026-12-08T09:00:00',
+        customer: 'Ani',
+        payment: 'Tunai',
+        subtotal: 50000,
+        discount: 0,
+        total: 50000,
+        items: [],
+      },
+      {
+        id: 'INV-203',
+        date: '2026-11-25T10:00:00',
+        customer: 'Siti',
+        payment: 'GoPay',
+        subtotal: 120000,
+        discount: 0,
+        total: 120000,
+        items: [],
+      },
+    ],
+    preorders: [
+      {
+        id: 'PO-201',
+        orderDate: '2026-12-08T07:00:00',
+        dueDate: '2026-12-09',
+        customer: 'PT Maju',
+        phone: '081',
+        status: 'Diproses',
+        subtotal: 430000,
+        discount: 0,
+        total: 430000,
+        paidAmount: 430000,
+        note: '',
+        items: [],
+        payments: [{ date: '2026-12-08T07:00:00', amount: 430000, method: 'QRIS', type: 'Lunas' }],
+      },
+      {
+        id: 'PO-202',
+        orderDate: '2026-12-08T07:30:00',
+        dueDate: '2026-12-09',
+        customer: 'Batal',
+        phone: '082',
+        status: 'Dibatalkan',
+        subtotal: 100000,
+        discount: 0,
+        total: 100000,
+        paidAmount: 100000,
+        note: '',
+        items: [],
+        payments: [{ date: '2026-12-08T07:30:00', amount: 100000, method: 'QRIS', type: 'DP' }],
+      },
+    ],
+    cashflow: [
+      // Auto-generated entries should NOT be double counted
+      {
+        id: 'CF-AUTO-1',
+        date: '2026-12-08T08:00:00',
+        type: 'masuk',
+        category: 'Penjualan POS',
+        note: 'Penjualan #INV-201 (Budi - QRIS)',
+        amount: 93000,
+      },
+      {
+        id: 'CF-AUTO-2',
+        date: '2026-12-08T07:00:00',
+        type: 'masuk',
+        category: 'Pelunasan Pre-Order',
+        note: 'Lunas Pre-Order #PO-201 (PT Maju - QRIS)',
+        amount: 430000,
+      },
+      // Manual withdrawal from GoPay should deduct from GoPay balance
+      {
+        id: 'CF-MAN-1',
+        date: '2026-12-08T11:00:00',
+        type: 'keluar',
+        category: 'Biaya MDR GoPay',
+        note: 'Potongan MDR GoPay Merchant',
+        amount: 3000,
+      },
+    ],
+  };
+
+  // All time: POS (93k + 120k = 213k) + PO (430k) + Manual (-3k) = 640k
+  const emptyRes = computeGopayComparison({
+    sales: state.sales,
+    preorders: state.preorders,
+    cashflow: state.cashflow,
+    gopayInput: null,
+    period: 'all',
+  });
+  assert.equal(emptyRes.posTotal, 213000);
+  assert.equal(emptyRes.poTotal, 430000);
+  assert.equal(emptyRes.manualNetTotal, -3000);
+  assert.equal(emptyRes.systemTotal, 640000);
+  assert.equal(emptyRes.status, 'empty');
+  assert.equal(emptyRes.difference, null);
+
+  // Today only (2026-12-08): POS 93k + PO 430k - 3k = 520k
+  const refDate = new Date(2026, 11, 8, 15, 0, 0);
+  const matched = computeGopayComparison({
+    sales: state.sales,
+    preorders: state.preorders,
+    cashflow: state.cashflow,
+    gopayInput: 520000,
+    period: 'today',
+    referenceDate: refDate,
+  });
+  assert.equal(matched.systemTotal, 520000);
+  assert.equal(matched.difference, 0);
+  assert.equal(matched.status, 'matched');
+
+  // GoPay higher by Rp 15.000
+  const higher = computeGopayComparison({
+    sales: state.sales,
+    preorders: state.preorders,
+    cashflow: state.cashflow,
+    gopayInput: 535000,
+    period: 'today',
+    referenceDate: refDate,
+  });
+  assert.equal(higher.difference, 15000);
+  assert.equal(higher.absDifference, 15000);
+  assert.equal(higher.status, 'gopay_higher');
+
+  // GoPay lower by Rp 20.000
+  const lower = computeGopayComparison({
+    sales: state.sales,
+    preorders: state.preorders,
+    cashflow: state.cashflow,
+    gopayInput: 500000,
+    period: 'today',
+    referenceDate: refDate,
+  });
+  assert.equal(lower.difference, -20000);
+  assert.equal(lower.absDifference, 20000);
+  assert.equal(lower.status, 'gopay_lower');
+});
+
 
 

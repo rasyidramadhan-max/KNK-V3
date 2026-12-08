@@ -16,7 +16,7 @@ interface CashflowModalProps {
 
 const PRESET_CATEGORIES: Record<CashflowType, string[]> = {
   masuk: ['Dividen', 'Setoran Modal', 'Penjualan Lainnya', 'Pemasukan Lainnya'],
-  keluar: ['Dividen', 'Belanja Bahan Baku', 'Listrik & Air', 'Gas & Kemasan', 'Gaji Karyawan', 'Operasional Lainnya'],
+  keluar: ['Dividen', 'Belanja Bahan Baku', 'Biaya MDR GoPay', 'Listrik & Air', 'Gas & Kemasan', 'Gaji Karyawan', 'Operasional Lainnya'],
 };
 
 export const CashflowModal: React.FC<CashflowModalProps> = ({ isOpen, onClose, onSave }) => {

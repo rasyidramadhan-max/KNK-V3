@@ -1,24 +1,161 @@
-import React, { useState } from 'react';
-import { Download } from 'lucide-react';
-import type { CashflowEntry } from '../../types/erp';
-import { computeProfitLossMetrics, isDividendCategory } from '../../utils/erpLogic';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, Download, Scale, Trash2 } from 'lucide-react';
+import type { CashflowEntry, PreOrder, Sale } from '../../types/erp';
+import {
+  computeGopayComparison,
+  computeProfitLossMetrics,
+  type GopayComparePeriod,
+  isDividendCategory,
+} from '../../utils/erpLogic';
 import { formatDate, formatRupiah } from '../../utils/format';
 
 interface CashflowViewProps {
   cashflow: CashflowEntry[];
+  sales?: Sale[];
+  preorders?: PreOrder[];
   isMobileMode: boolean;
   onOpenNewCashflow: () => void;
   onExportCSV: () => void;
 }
 
+interface GopayCheckLog {
+  id: string;
+  checkedAt: string;
+  periodLabel: string;
+  systemTotal: number;
+  gopayInput: number;
+  difference: number;
+}
+
+const GOPAY_COMPARE_STORAGE_KEY = 'kin_krust_gopay_compare_v1';
+
+const PERIOD_OPTIONS: Array<{ id: GopayComparePeriod; label: string }> = [
+  { id: 'all', label: 'Semua' },
+  { id: 'today', label: 'Hari Ini' },
+  { id: '7d', label: '7 Hari' },
+  { id: 'month', label: 'Bulan Ini' },
+  { id: 'custom', label: 'Custom' },
+];
+
 export const CashflowView: React.FC<CashflowViewProps> = ({
   cashflow,
+  sales = [],
+  preorders = [],
   isMobileMode,
   onOpenNewCashflow,
   onExportCSV,
 }) => {
   const [typeFilter, setTypeFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [gopayAmountStr, setGopayAmountStr] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem(GOPAY_COMPARE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { gopayAmountStr?: string };
+        return typeof parsed.gopayAmountStr === 'string' ? parsed.gopayAmountStr : '';
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return '';
+  });
+  const [gopayPeriod, setGopayPeriod] = useState<GopayComparePeriod>(() => {
+    try {
+      const raw = localStorage.getItem(GOPAY_COMPARE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { gopayPeriod?: GopayComparePeriod };
+        if (
+          parsed.gopayPeriod === 'all' ||
+          parsed.gopayPeriod === 'today' ||
+          parsed.gopayPeriod === '7d' ||
+          parsed.gopayPeriod === 'month' ||
+          parsed.gopayPeriod === 'custom'
+        ) {
+          return parsed.gopayPeriod;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'all';
+  });
+  const [customStart, setCustomStart] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [customEnd, setCustomEnd] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [gopayHistory, setGopayHistory] = useState<GopayCheckLog[]>(() => {
+    try {
+      const raw = localStorage.getItem(GOPAY_COMPARE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { history?: GopayCheckLog[] };
+        return Array.isArray(parsed.history) ? parsed.history.slice(0, 10) : [];
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+  const [showGopayTx, setShowGopayTx] = useState(false);
+  const [showGopayHistory, setShowGopayHistory] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        GOPAY_COMPARE_STORAGE_KEY,
+        JSON.stringify({
+          gopayAmountStr,
+          gopayPeriod,
+          history: gopayHistory.slice(0, 10),
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [gopayAmountStr, gopayPeriod, gopayHistory]);
+
+  const parsedGopayInput = useMemo(() => {
+    const trimmed = gopayAmountStr.trim();
+    if (!trimmed) return null;
+    const numeric = Number(trimmed);
+    return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
+  }, [gopayAmountStr]);
+
+  const gopayComparison = useMemo(
+    () =>
+      computeGopayComparison({
+        sales,
+        preorders,
+        cashflow,
+        gopayInput: parsedGopayInput,
+        period: gopayPeriod,
+        customStart,
+        customEnd,
+      }),
+    [sales, preorders, cashflow, parsedGopayInput, gopayPeriod, customStart, customEnd]
+  );
+
+  const periodLabel = useMemo(() => {
+    if (gopayPeriod === 'custom') {
+      return `${customStart || '...'} s/d ${customEnd || '...'}`;
+    }
+    return PERIOD_OPTIONS.find((p) => p.id === gopayPeriod)?.label || 'Semua';
+  }, [gopayPeriod, customStart, customEnd]);
+
+  const handleSaveGopayCheck = () => {
+    if (gopayComparison.gopayInput === null || gopayComparison.difference === null) return;
+    const entry: GopayCheckLog = {
+      id: `GP-${Date.now()}`,
+      checkedAt: new Date().toISOString(),
+      periodLabel,
+      systemTotal: gopayComparison.systemTotal,
+      gopayInput: gopayComparison.gopayInput,
+      difference: gopayComparison.difference,
+    };
+    setGopayHistory((prev) => [entry, ...prev].slice(0, 10));
+    setShowGopayHistory(true);
+  };
 
   const totalIn = cashflow
     .filter((c) => c.type === 'masuk')
@@ -123,6 +260,342 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Bandingkan Data GoPay */}
+      <section
+        aria-label="Bandingkan Data GoPay"
+        className="bg-white rounded-2xl border border-stone-200/90 p-3.5 sm:p-4 space-y-3.5"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-sky-50 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0 mt-0.5">
+              <Scale className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-xs sm:text-sm font-bold text-stone-900">
+                Bandingkan dengan Data GoPay
+              </h3>
+              <p className="text-[11px] text-stone-500">
+                Masukkan nominal saldo atau omzet dari akun GoPay Anda untuk cek selisih Rupiah
+                terhadap catatan QRIS / GoPay sistem
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex flex-wrap rounded-xl bg-stone-100 p-0.5 text-[11px] font-semibold">
+              {PERIOD_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setGopayPeriod(opt.id)}
+                  className={`px-2.5 py-1 rounded-lg transition ${
+                    gopayPeriod === opt.id
+                      ? 'bg-white text-stone-900 shadow-sm font-bold'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {gopayPeriod === 'custom' && (
+          <div className="flex flex-wrap items-center gap-2 bg-stone-50 border border-stone-200/80 rounded-xl p-2.5 text-xs">
+            <label className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-600">
+              <span>Dari</span>
+              <input
+                type="date"
+                aria-label="Tanggal mulai perbandingan GoPay"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                className="px-2 py-1 rounded-lg border border-stone-200 bg-white text-xs text-stone-800"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-600">
+              <span>Sampai</span>
+              <input
+                type="date"
+                aria-label="Tanggal akhir perbandingan GoPay"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                className="px-2 py-1 rounded-lg border border-stone-200 bg-white text-xs text-stone-800"
+              />
+            </label>
+          </div>
+        )}
+
+        <div
+          className={`grid gap-2.5 sm:gap-3.5 ${
+            isMobileMode ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-3'
+          } tabular-nums`}
+        >
+          {/* Data Sistem */}
+          <div className="rounded-xl bg-stone-50 border border-stone-200/80 p-3 space-y-1.5">
+            <p className="text-[11px] font-semibold text-stone-500">
+              Data Sistem (QRIS / GoPay · {periodLabel})
+            </p>
+            <p className="text-lg sm:text-xl font-extrabold text-stone-900">
+              {formatRupiah(gopayComparison.systemTotal)}
+            </p>
+            <div className="text-[11px] text-stone-500 space-y-0.5 pt-1 border-t border-stone-200/70">
+              <div className="flex items-center justify-between gap-2">
+                <span>Kasir POS ({gopayComparison.posCount}x)</span>
+                <span className="font-semibold text-stone-700">
+                  {formatRupiah(gopayComparison.posTotal)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Pre-Order ({gopayComparison.poCount}x)</span>
+                <span className="font-semibold text-stone-700">
+                  {formatRupiah(gopayComparison.poTotal)}
+                </span>
+              </div>
+              {gopayComparison.manualCount > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                  <span>Mutasi Manual ({gopayComparison.manualCount}x)</span>
+                  <span className="font-semibold text-stone-700">
+                    {gopayComparison.manualNetTotal >= 0 ? '' : '-'}
+                    {formatRupiah(Math.abs(gopayComparison.manualNetTotal))}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Input Nominal GoPay */}
+          <div className="rounded-xl bg-white border border-sky-200 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="gopay-nominal-input"
+                className="text-[11px] font-semibold text-sky-900"
+              >
+                Nominal Akun GoPay (Rp)
+              </label>
+              {gopayAmountStr && (
+                <button
+                  type="button"
+                  onClick={() => setGopayAmountStr('')}
+                  className="text-[11px] font-semibold text-stone-500 hover:text-stone-800"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-stone-400">
+                Rp
+              </span>
+              <input
+                id="gopay-nominal-input"
+                type="number"
+                min="0"
+                step="1"
+                value={gopayAmountStr}
+                onChange={(e) => setGopayAmountStr(e.target.value)}
+                placeholder="Contoh: 520000"
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-200 text-sm font-extrabold text-stone-900 focus:outline-none focus:border-sky-500"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-stone-500">
+                {gopayComparison.gopayInput !== null
+                  ? `Terbaca: ${formatRupiah(gopayComparison.gopayInput)}`
+                  : 'Masukkan angka tanpa titik/koma'}
+              </span>
+              {gopayComparison.gopayInput !== null && (
+                <button
+                  type="button"
+                  onClick={handleSaveGopayCheck}
+                  className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold whitespace-nowrap transition"
+                >
+                  Simpan Cek
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Selisih by Rupiah */}
+          <div
+            className={`rounded-xl border p-3 flex flex-col justify-between ${
+              gopayComparison.status === 'matched'
+                ? 'bg-emerald-50 border-emerald-200'
+                : gopayComparison.status === 'gopay_higher'
+                ? 'bg-sky-50 border-sky-200'
+                : gopayComparison.status === 'gopay_lower'
+                ? 'bg-rose-50 border-rose-200'
+                : 'bg-stone-50 border-stone-200/80'
+            }`}
+          >
+            <div>
+              <p
+                className={`text-[11px] font-semibold ${
+                  gopayComparison.status === 'matched'
+                    ? 'text-emerald-800'
+                    : gopayComparison.status === 'gopay_higher'
+                    ? 'text-sky-900'
+                    : gopayComparison.status === 'gopay_lower'
+                    ? 'text-rose-800'
+                    : 'text-stone-500'
+                }`}
+              >
+                Selisih (GoPay − Sistem)
+              </p>
+              <p
+                data-testid="gopay-difference-value"
+                className={`text-lg sm:text-xl font-extrabold mt-1 ${
+                  gopayComparison.status === 'matched'
+                    ? 'text-emerald-800'
+                    : gopayComparison.status === 'gopay_higher'
+                    ? 'text-sky-900'
+                    : gopayComparison.status === 'gopay_lower'
+                    ? 'text-rose-700'
+                    : 'text-stone-400'
+                }`}
+              >
+                {gopayComparison.status === 'empty'
+                  ? '—'
+                  : gopayComparison.status === 'matched'
+                  ? 'Rp 0'
+                  : `${gopayComparison.difference! > 0 ? '+' : '-'}${formatRupiah(
+                      gopayComparison.absDifference || 0
+                    )}`}
+              </p>
+            </div>
+            <p
+              className={`text-[11px] font-semibold mt-2 ${
+                gopayComparison.status === 'matched'
+                  ? 'text-emerald-700'
+                  : gopayComparison.status === 'gopay_higher'
+                  ? 'text-sky-800'
+                  : gopayComparison.status === 'gopay_lower'
+                  ? 'text-rose-700'
+                  : 'text-stone-400'
+              }`}
+            >
+              {gopayComparison.status === 'empty' && 'Isi nominal akun GoPay untuk cek selisih'}
+              {gopayComparison.status === 'matched' &&
+                'Cocok / Klop dengan catatan sistem'}
+              {gopayComparison.status === 'gopay_higher' &&
+                `Lebih di GoPay ${formatRupiah(gopayComparison.absDifference || 0)}`}
+              {gopayComparison.status === 'gopay_lower' &&
+                `Kurang di GoPay ${formatRupiah(gopayComparison.absDifference || 0)} (cek MDR / belum cair)`}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowGopayTx((v) => !v)}
+              className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 text-[11px] font-semibold text-stone-700 inline-flex items-center gap-1"
+            >
+              <span>
+                Rincian Transaksi QRIS / GoPay ({gopayComparison.transactions.length})
+              </span>
+              {showGopayTx ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            {gopayHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowGopayHistory((v) => !v)}
+                className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 text-[11px] font-semibold text-stone-700 inline-flex items-center gap-1"
+              >
+                <span>Riwayat Cek Selisih ({gopayHistory.length})</span>
+                {showGopayHistory ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showGopayTx && (
+          <div className="rounded-xl border border-stone-200/80 divide-y divide-stone-100 max-h-60 overflow-y-auto tabular-nums">
+            {gopayComparison.transactions.length === 0 ? (
+              <p className="py-5 text-center text-xs text-stone-400">
+                Belum ada transaksi QRIS / GoPay pada periode ini.
+              </p>
+            ) : (
+              gopayComparison.transactions.map((tx) => (
+                <div
+                  key={tx.id}
+                  className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-stone-800 truncate">{tx.label}</p>
+                    <p className="text-[10px] text-stone-400">
+                      {formatDate(tx.date)} · {tx.source}
+                    </p>
+                  </div>
+                  <span
+                    className={`font-extrabold whitespace-nowrap shrink-0 ${
+                      tx.amount >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                    }`}
+                  >
+                    {tx.amount >= 0 ? '+' : '-'}
+                    {formatRupiah(Math.abs(tx.amount))}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {showGopayHistory && gopayHistory.length > 0 && (
+          <div className="rounded-xl border border-stone-200/80 divide-y divide-stone-100 tabular-nums">
+            {gopayHistory.map((h) => (
+              <div
+                key={h.id}
+                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-stone-800 truncate">
+                    Periode {h.periodLabel} · GoPay {formatRupiah(h.gopayInput)} vs Sistem{' '}
+                    {formatRupiah(h.systemTotal)}
+                  </p>
+                  <p className="text-[10px] text-stone-400">{formatDate(h.checkedAt)}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    className={`font-extrabold whitespace-nowrap ${
+                      h.difference === 0
+                        ? 'text-emerald-700'
+                        : h.difference > 0
+                        ? 'text-sky-700'
+                        : 'text-rose-600'
+                    }`}
+                  >
+                    {h.difference === 0
+                      ? 'Klop (Rp 0)'
+                      : `${h.difference > 0 ? '+' : '-'}${formatRupiah(Math.abs(h.difference))}`}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Hapus riwayat cek GoPay"
+                    onClick={() =>
+                      setGopayHistory((prev) => prev.filter((item) => item.id !== h.id))
+                    }
+                    className="p-1 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Filters & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white p-3.5 sm:p-4 rounded-2xl border border-stone-200/80">
