@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, ReceiptText, SlidersHorizontal } from 'lucide-react';
 import type { Ingredient, IngredientMovement, PurchaseNota } from '../../types/erp';
-import { formatDate, formatRupiah } from '../../utils/format';
+import { formatDate, formatRupiah, getIngredientFallbackImage } from '../../utils/format';
 
 interface IngredientsViewProps {
   ingredients: Ingredient[];
@@ -9,6 +9,7 @@ interface IngredientsViewProps {
   purchases: PurchaseNota[];
   isMobileMode?: boolean;
   onOpenNewIngredient: () => void;
+  onEditIngredient: (ing: Ingredient) => void;
   onOpenPurchaseNota: (preselectIngId?: string) => void;
   onOpenStockAdjust: (ing?: Ingredient, initialType?: 'masuk' | 'keluar') => void;
   onDeleteIngredient: (ing: Ingredient) => void;
@@ -20,6 +21,7 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
   purchases,
   isMobileMode = false,
   onOpenNewIngredient,
+  onEditIngredient,
   onOpenPurchaseNota,
   onOpenStockAdjust,
   onDeleteIngredient,
@@ -97,29 +99,45 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
         ) : (
           ingredients.map((i) => {
             const low = Number(i.stock) <= Number(i.minStock);
+            const fallback = getIngredientFallbackImage(i.name, i.unit);
             return (
               <div
                 key={i.id}
-                className="bg-white rounded-2xl border border-stone-200/80 p-3 flex items-center justify-between gap-2 tabular-nums"
+                className="bg-white rounded-2xl border border-stone-200/80 p-3 space-y-2.5 tabular-nums"
               >
-                <div className="min-w-0">
-                  <p className="font-bold text-xs text-stone-900 truncate">{i.name}</p>
-                  <p className="text-[11px] text-stone-500 mt-0.5">
-                    <span className={`font-bold ${low ? 'text-rose-600' : 'text-emerald-700'}`}>
-                      Stok {i.stock} {i.unit}
-                    </span>{' '}
-                    · Min {i.minStock}
-                  </p>
-                  <p className="text-[10px] text-stone-400">
-                    {formatRupiah(i.costPerUnit)} / {i.unit}
-                  </p>
+                <div className="flex items-center gap-3">
+                  <img
+                    src={i.image || fallback}
+                    onError={(e) => {
+                      e.currentTarget.src = fallback;
+                    }}
+                    referrerPolicy="no-referrer"
+                    alt={i.name}
+                    className="w-11 h-11 rounded-xl object-cover border border-stone-200 bg-stone-50 shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-bold text-xs text-stone-900 truncate">{i.name}</p>
+                      <span
+                        className={`text-[11px] font-bold shrink-0 ${
+                          low ? 'text-rose-600' : 'text-emerald-700'
+                        }`}
+                      >
+                        {i.stock} {i.unit}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-stone-500 mt-0.5">
+                      {formatRupiah(i.costPerUnit)} / {i.unit} · Min {i.minStock}
+                      {low ? ' · Menipis' : ''}
+                    </p>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-stone-100 flex-wrap">
                   <button
                     type="button"
                     onClick={() => onOpenStockAdjust(i, 'masuk')}
                     aria-label={`Sesuaikan stok ${i.name}`}
-                    className="px-2 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-[11px] font-bold whitespace-nowrap"
+                    className="px-2.5 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-[11px] font-bold whitespace-nowrap"
                   >
                     ± Stok
                   </button>
@@ -127,15 +145,23 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
                     type="button"
                     onClick={() => onOpenPurchaseNota(i.id)}
                     aria-label={`Beli nota ${i.name}`}
-                    className="px-2 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-bold whitespace-nowrap"
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-bold whitespace-nowrap"
                   >
                     + Nota
                   </button>
                   <button
                     type="button"
+                    onClick={() => onEditIngredient(i)}
+                    aria-label={`Edit bahan ${i.name}`}
+                    className="px-2.5 py-1.5 rounded-lg bg-bakery-50 hover:bg-bakery-100 text-bakery-800 text-[11px] font-semibold whitespace-nowrap"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => onDeleteIngredient(i)}
                     aria-label={`Hapus bahan ${i.name}`}
-                    className="px-2 py-1.5 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-semibold whitespace-nowrap"
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-semibold whitespace-nowrap"
                   >
                     Hapus
                   </button>
@@ -172,14 +198,28 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
               ) : (
                 ingredients.map((i) => {
                   const low = Number(i.stock) <= Number(i.minStock);
+                  const fallback = getIngredientFallbackImage(i.name, i.unit);
                   return (
                     <tr key={i.id} className="hover:bg-stone-50">
                       <td className="py-3 px-5">
-                        <p className="font-bold text-xs sm:text-sm text-stone-900">{i.name}</p>
-                        <p className="text-[11px] text-stone-400">
-                          Min: {i.minStock} {i.unit}
-                          {low ? ' · Stok Menipis' : ''}
-                        </p>
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={i.image || fallback}
+                            onError={(e) => {
+                              e.currentTarget.src = fallback;
+                            }}
+                            referrerPolicy="no-referrer"
+                            alt={i.name}
+                            className="w-11 h-11 rounded-xl object-cover border border-stone-200 bg-stone-50 shrink-0"
+                          />
+                          <div>
+                            <p className="font-bold text-xs sm:text-sm text-stone-900">{i.name}</p>
+                            <p className="text-[11px] text-stone-400">
+                              Min: {i.minStock} {i.unit}
+                              {low ? ' · Stok Menipis' : ''}
+                            </p>
+                          </div>
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-center">
                         <span
@@ -208,6 +248,14 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
                           className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold"
                         >
                           + Beli Nota
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onEditIngredient(i)}
+                          aria-label={`Edit bahan ${i.name}`}
+                          className="text-xs font-semibold text-stone-600 hover:text-stone-900"
+                        >
+                          Edit
                         </button>
                         <button
                           type="button"

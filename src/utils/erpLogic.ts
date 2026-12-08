@@ -1562,14 +1562,22 @@ export function sanitizeAppState(
       : defaults.ingredients
   )
     .filter((i): i is Ingredient => Boolean(i && typeof i === 'object' && !Array.isArray(i)))
-    .map((i) => ({
-      id: safeText(i.id, ''),
-      name: safeText(i.name, 'Bahan') || 'Bahan',
-      unit: safeText(i.unit, 'gr') || 'gr',
-      stock: Number(i.stock) || 0,
-      minStock: Number(i.minStock) || 0,
-      costPerUnit: Number(i.costPerUnit) || 0,
-    }));
+    .map((i) => {
+      const id = safeText(i.id, '');
+      const rawImg = safeText(i.image, '').trim();
+      const seedMatch = defaults.ingredients.find((d) => d.id === id);
+      const image =
+        !rawImg || rawImg.includes('placehold.co') ? seedMatch?.image || '' : rawImg;
+      return {
+        id,
+        image,
+        name: safeText(i.name, 'Bahan') || 'Bahan',
+        unit: safeText(i.unit, 'gr') || 'gr',
+        stock: Number(i.stock) || 0,
+        minStock: Number(i.minStock) || 0,
+        costPerUnit: Number(i.costPerUnit) || 0,
+      };
+    });
 
   const purchases: PurchaseNota[] = (
     Array.isArray(candidateState.purchases) ? candidateState.purchases : []

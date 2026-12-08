@@ -13,7 +13,7 @@ function initSheets() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   getOrCreateSheet(ss, "Profil", ["Nama", "Subtitle", "Alamat", "Logo"]);
   getOrCreateSheet(ss, "Produk", ["ID", "FotoURL", "Nama", "Kategori", "HPP", "HargaJual", "Stok", "BOM"]);
-  getOrCreateSheet(ss, "BahanBaku", ["ID", "Nama", "Satuan", "Stok", "StokMin", "HargaSatuan"]);
+  getOrCreateSheet(ss, "BahanBaku", ["ID", "Nama", "Satuan", "Stok", "StokMin", "HargaSatuan", "FotoURL"]);
   getOrCreateSheet(ss, "MutasiBahan", ["ID", "Tanggal", "IDBahan", "NamaBahan", "Satuan", "Tipe", "Sumber", "Jumlah", "StokAkhir", "RefID", "Catatan"]);
   getOrCreateSheet(ss, "NotaPembelian", ["NoNota", "Tanggal", "Supplier", "Ongkir", "TotalNota", "DetailItem"]);
   getOrCreateSheet(ss, "Produksi", ["IDBatch", "Tanggal", "IDProduk", "NamaProduk", "Qty", "TotalHPP", "IDPO", "Catatan", "BahanTerpakai"]);
@@ -216,7 +216,8 @@ function doGet(e) {
           unit: asText(r[2], "gr"),
           stock: Number(r[3]) || 0,
           minStock: Number(r[4]) || 0,
-          costPerUnit: Number(r[5]) || 0
+          costPerUnit: Number(r[5]) || 0,
+          image: r.length > 6 ? asText(r[6], "") : ""
         };
       }),
       ingredientMovements: readTable(ss.getSheetByName("MutasiBahan"), function(r) {
@@ -553,8 +554,8 @@ function doPost(e) {
       overwriteSheet(ss.getSheetByName("Produk"), ["ID", "FotoURL", "Nama", "Kategori", "HPP", "HargaJual", "Stok", "BOM"],
         (p.products || []).map(function(x) { return [x.id, safeCell(x.image || ""), x.name, x.category, x.cost, x.price, x.stock, JSON.stringify(x.bom || [])]; })
       );
-      overwriteSheet(ss.getSheetByName("BahanBaku"), ["ID", "Nama", "Satuan", "Stok", "StokMin", "HargaSatuan"],
-        (p.ingredients || []).map(function(x) { return [x.id, x.name, x.unit, x.stock, x.minStock, x.costPerUnit]; })
+      overwriteSheet(ss.getSheetByName("BahanBaku"), ["ID", "Nama", "Satuan", "Stok", "StokMin", "HargaSatuan", "FotoURL"],
+        (p.ingredients || []).map(function(x) { return [x.id, x.name, x.unit, x.stock, x.minStock, x.costPerUnit, safeCell(x.image || "")]; })
       );
       overwriteSheet(ss.getSheetByName("MutasiBahan"), ["ID", "Tanggal", "IDBahan", "NamaBahan", "Satuan", "Tipe", "Sumber", "Jumlah", "StokAkhir", "RefID", "Catatan"],
         (p.ingredientMovements || []).map(function(x) { return [x.id, x.date, x.ingredientId, x.ingredientName, x.unit, x.type, x.source, x.qty, x.stockAfter, x.refId || "", x.note || ""]; })

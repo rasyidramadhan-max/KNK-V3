@@ -53,6 +53,7 @@ export interface Product {
 
 export interface Ingredient {
   id: string;
+  image?: string;
   name: string;
   unit: string;
   stock: number;

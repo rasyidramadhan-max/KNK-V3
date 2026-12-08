@@ -1,5 +1,5 @@
 import type { AppState } from '../types/erp';
-import { getProductFallbackImage } from '../utils/format';
+import { getIngredientFallbackImage, getProductFallbackImage } from '../utils/format';
 import { SEED_IMAGES } from './seedImages';
 
 export function getDefaultState(): AppState {
@@ -98,13 +98,13 @@ export function getDefaultState(): AppState {
       },
     ],
     ingredients: [
-      { id: 'BHN-01', name: 'Tepung Protein Tinggi', unit: 'kg', stock: 18, minStock: 5, costPerUnit: 14500 },
-      { id: 'BHN-02', name: 'Unsalted Butter Anchor', unit: 'kg', stock: 4.5, minStock: 2, costPerUnit: 165000 },
-      { id: 'BHN-03', name: 'Gula Pasir Halus', unit: 'kg', stock: 8, minStock: 3, costPerUnit: 17500 },
-      { id: 'BHN-04', name: 'Telur Ayam Omega', unit: 'butir', stock: 45, minStock: 20, costPerUnit: 2500 },
-      { id: 'BHN-05', name: 'Dark Chocolate Couverture', unit: 'kg', stock: 1.5, minStock: 2, costPerUnit: 140000 },
-      { id: 'BHN-06', name: 'Ragi Instan', unit: 'gr', stock: 250, minStock: 100, costPerUnit: 150 },
-      { id: 'BHN-07', name: 'Susu Full Cream UHT', unit: 'liter', stock: 9, minStock: 4, costPerUnit: 19000 },
+      { id: 'BHN-01', image: getIngredientFallbackImage('Tepung Protein Tinggi', 'kg'), name: 'Tepung Protein Tinggi', unit: 'kg', stock: 18, minStock: 5, costPerUnit: 14500 },
+      { id: 'BHN-02', image: getIngredientFallbackImage('Unsalted Butter Anchor', 'kg'), name: 'Unsalted Butter Anchor', unit: 'kg', stock: 4.5, minStock: 2, costPerUnit: 165000 },
+      { id: 'BHN-03', image: getIngredientFallbackImage('Gula Pasir Halus', 'kg'), name: 'Gula Pasir Halus', unit: 'kg', stock: 8, minStock: 3, costPerUnit: 17500 },
+      { id: 'BHN-04', image: getIngredientFallbackImage('Telur Ayam Omega', 'butir'), name: 'Telur Ayam Omega', unit: 'butir', stock: 45, minStock: 20, costPerUnit: 2500 },
+      { id: 'BHN-05', image: getIngredientFallbackImage('Dark Chocolate Couverture', 'kg'), name: 'Dark Chocolate Couverture', unit: 'kg', stock: 1.5, minStock: 2, costPerUnit: 140000 },
+      { id: 'BHN-06', image: getIngredientFallbackImage('Ragi Instan', 'gr'), name: 'Ragi Instan', unit: 'gr', stock: 250, minStock: 100, costPerUnit: 150 },
+      { id: 'BHN-07', image: getIngredientFallbackImage('Susu Full Cream UHT', 'liter'), name: 'Susu Full Cream UHT', unit: 'liter', stock: 9, minStock: 4, costPerUnit: 19000 },
     ],
     ingredientMovements: [
       {

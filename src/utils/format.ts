@@ -44,6 +44,44 @@ export function getProductFallbackImage(name?: string, category?: string): strin
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+export function getIngredientFallbackImage(name?: string, unit?: string): string {
+  const safeName = (name || 'Bahan Baku').replace(/[<>&"']/g, '').trim();
+  const initials = safeName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('') || 'BH';
+  const safeUnit = (unit || '').replace(/[<>&"']/g, '').slice(0, 8);
+  const lower = safeName.toLowerCase();
+
+  let bg = '#f5efe6';
+  let accent = '#8f4b23';
+  let textFill = '#4b2714';
+  if (/coklat|cocoa|choco/.test(lower)) {
+    bg = '#3e2723';
+    accent = '#e6be9a';
+    textFill = '#fdf6ee';
+  } else if (/susu|milk|cream|butter|mentega|keju/.test(lower)) {
+    bg = '#fef7e4';
+    accent = '#b7791f';
+    textFill = '#5c3c09';
+  } else if (/telur|egg/.test(lower)) {
+    bg = '#fff3e0';
+    accent = '#c05621';
+    textFill = '#652b19';
+  } else if (/ragi|yeast|gula|sugar/.test(lower)) {
+    bg = '#eef5ef';
+    accent = '#276749';
+    textFill = '#1c4532';
+  }
+
+  const label = safeUnit ? `${initials} · ${safeUnit}` : initials;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="20" fill="${bg}"/><circle cx="64" cy="52" r="28" fill="${accent}" fill-opacity="0.14"/><path d="M48 44h32l-4 28a6 6 0 0 1-6 5H58a6 6 0 0 1-6-5l-4-28Z" fill="none" stroke="${accent}" stroke-width="3.5" stroke-linejoin="round"/><path d="M44 44h40M56 36h16" stroke="${accent}" stroke-width="3.5" stroke-linecap="round"/><text x="64" y="103" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700" fill="${textFill}">${label}</text></svg>`;
+
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 export function getBrandFallbackLogo(): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><rect width="120" height="120" rx="24" fill="#f7f3ea"/><text x="60" y="72" text-anchor="middle" font-family="Georgia, serif" font-size="40" font-weight="800" fill="#3b1508">K&amp;K</text></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;

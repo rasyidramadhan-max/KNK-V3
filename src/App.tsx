@@ -111,7 +111,7 @@ import {
   updateCartItemPrice,
   updateExistingPO,
 } from './utils/erpLogic';
-import { downloadCSV, getProductFallbackImage } from './utils/format';
+import { downloadCSV, getIngredientFallbackImage, getProductFallbackImage } from './utils/format';
 
 const STORAGE_KEY = 'bakeflow_erp_v4_data';
 const ACCOUNTS_STORAGE_KEY = 'bakeflow_erp_accounts_v1';
@@ -226,14 +226,22 @@ function loadInitialState(): AppState {
       Array.isArray(parsed.ingredients) ? parsed.ingredients : def.ingredients
     )
       .filter((i): i is Ingredient => Boolean(i && typeof i === 'object' && !Array.isArray(i)))
-      .map((i) => ({
-        id: safeText(i.id, ''),
-        name: safeText(i.name, 'Bahan') || 'Bahan',
-        unit: safeText(i.unit, 'gr') || 'gr',
-        stock: Number(i.stock) || 0,
-        minStock: Number(i.minStock) || 0,
-        costPerUnit: Number(i.costPerUnit) || 0,
-      }));
+      .map((i) => {
+        const id = safeText(i.id, '');
+        const name = safeText(i.name, 'Bahan') || 'Bahan';
+        const unit = safeText(i.unit, 'gr') || 'gr';
+        const seedMatch = def.ingredients.find((d) => d.id === id);
+        const fallback = seedMatch?.image || getIngredientFallbackImage(name, unit);
+        return {
+          id,
+          image: sanitizeImage(typeof i.image === 'string' ? i.image : '', fallback),
+          name,
+          unit,
+          stock: Number(i.stock) || 0,
+          minStock: Number(i.minStock) || 0,
+          costPerUnit: Number(i.costPerUnit) || 0,
+        };
+      });
 
     const purchases = (Array.isArray(parsed.purchases) ? parsed.purchases : [])
       .filter((n) => Boolean(n && typeof n === 'object' && !Array.isArray(n)))
@@ -379,6 +387,7 @@ export default function App() {
   const [payingPO, setPayingPO] = useState<PreOrder | null>(null);
   const [preselectedProductionPoId, setPreselectedProductionPoId] = useState<string | null>(null);
   const [isIngredientModalOpen, setIngredientModalOpen] = useState(false);
+  const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null);
   const [isPurchaseNotaOpen, setPurchaseNotaOpen] = useState(false);
   const [preselectIngId, setPreselectIngId] = useState<string | null>(null);
   const [isStockAdjustModalOpen, setStockAdjustModalOpen] = useState(false);
@@ -1021,14 +1030,23 @@ export default function App() {
   };
 
   // Ingredients & Purchase Nota Handlers
-  const handleSaveIngredient = (data: Omit<Ingredient, 'id'>) => {
-    const newIng: Ingredient = {
-      id: 'BHN-' + Date.now().toString().slice(-4),
-      ...data,
-    };
-    commitState({ ...state, ingredients: [newIng, ...state.ingredients] }, true);
+  const handleSaveIngredient = (data: Omit<Ingredient, 'id'>, editingId?: string) => {
+    if (editingId) {
+      const nextIngredients = state.ingredients.map((ing) =>
+        ing.id === editingId ? { ...ing, ...data } : ing
+      );
+      commitState({ ...state, ingredients: nextIngredients }, true);
+      notify('Data bahan baku diperbarui!', 'success');
+    } else {
+      const newIng: Ingredient = {
+        id: 'BHN-' + Date.now().toString().slice(-4),
+        ...data,
+      };
+      commitState({ ...state, ingredients: [newIng, ...state.ingredients] }, true);
+      notify('Bahan baku baru ditambahkan!', 'success');
+    }
     setIngredientModalOpen(false);
-    notify('Bahan baku baru ditambahkan!', 'success');
+    setEditingIngredient(null);
   };
 
   const handleDeleteIngredient = (ing: Ingredient) => {
@@ -1176,6 +1194,7 @@ export default function App() {
     setEditingPO(null);
     setPayingPO(null);
     setIngredientModalOpen(false);
+    setEditingIngredient(null);
     setPurchaseNotaOpen(false);
     setStockAdjustModalOpen(false);
     setAdjustingIngredient(null);
@@ -1666,7 +1685,14 @@ export default function App() {
                 movements={state.ingredientMovements}
                 purchases={state.purchases}
                 isMobileMode={isMobileMode}
-                onOpenNewIngredient={() => setIngredientModalOpen(true)}
+                onOpenNewIngredient={() => {
+                  setEditingIngredient(null);
+                  setIngredientModalOpen(true);
+                }}
+                onEditIngredient={(ing) => {
+                  setEditingIngredient(ing);
+                  setIngredientModalOpen(true);
+                }}
                 onOpenPurchaseNota={(ingId) => {
                   setPreselectIngId(ingId || null);
                   setPurchaseNotaOpen(true);
@@ -1834,7 +1860,11 @@ export default function App() {
 
       <IngredientModal
         isOpen={isIngredientModalOpen}
-        onClose={() => setIngredientModalOpen(false)}
+        editingIngredient={editingIngredient}
+        onClose={() => {
+          setIngredientModalOpen(false);
+          setEditingIngredient(null);
+        }}
         onSave={handleSaveIngredient}
       />
 

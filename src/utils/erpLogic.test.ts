@@ -28,6 +28,7 @@ import {
   resolveShippingFee,
   rollbackProductionBatch,
   safeParseArray,
+  sanitizeAppState,
   sanitizePreOrderRecord,
   sanitizeProductionBatchRecord,
   updateCartItemPrice,
@@ -822,4 +823,38 @@ test('applyManualProductStockAdjustment and updateCartItemPrice keep master pric
   assert.equal(checkout.sale.total, 39000);
   assert.equal(checkout.nextState.products[0].price, 24000); // master price untouched
 });
+
+test('sanitizeAppState and parseBackupPayload preserve ingredient images and fallback cleanly', () => {
+  const base = createFixtureState();
+  base.ingredients[0] = {
+    ...base.ingredients[0],
+    image: 'https://example.com/flour.jpg',
+  };
+  base.ingredients.push({
+    id: 'BHN-NEW',
+    image: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    name: 'Matcha Powder',
+    unit: 'gr',
+    stock: 500,
+    minStock: 100,
+    costPerUnit: 350,
+  });
+
+  const bundle = createBackupBundle({ state: base });
+  const parsed = parseBackupPayload(JSON.stringify(bundle), createFixtureState());
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  assert.equal(parsed.state.ingredients[0].image, 'https://example.com/flour.jpg');
+  assert.equal(parsed.state.ingredients[2].image, 'data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+
+  const sanitizedWithoutImg = sanitizeAppState(
+    {
+      ingredients: [{ id: 'BHN-99', name: 'Garam', unit: 'gr', stock: 100, minStock: 10, costPerUnit: 20 }],
+    },
+    createFixtureState()
+  );
+  assert.equal(sanitizedWithoutImg.ingredients[0].image, '');
+});
+
 

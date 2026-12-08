@@ -125,7 +125,7 @@ test('mergeCloudPayloadIntoState sanitizes numeric PO IDs and date values from G
     {
       brand: { name: 'Kin & Krust Cloud', subtitle: 'Bakery', address: 'Tangsel', logo: '' },
       products: def.products,
-      ingredients: def.ingredients,
+      ingredients: [{ ...def.ingredients[0], image: 'https://example.com/tepung.jpg' }],
       purchases: [],
       productions: [
         {
