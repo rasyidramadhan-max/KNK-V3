@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  BarChart3,
   Building2,
   CalendarDays,
   Cloud,
@@ -30,6 +31,7 @@ interface SidebarProps {
   brand: BrandConfig;
   currentUser: UserAccountPublic;
   unpaidCount: number;
+  marginAlertCount?: number;
   onOpenBrandModal: () => void;
   onExportBackup: () => void;
   onLogout: () => void;
@@ -52,6 +54,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ c
   { id: 'products', label: 'Katalog Produk', icon: Package },
   { id: 'ingredients', label: 'Bahan Baku & Nota', icon: ReceiptText },
   { id: 'cashflow', label: 'Arus Kas', icon: Wallet },
+  { id: 'analytics', label: 'Analitik & Margin', icon: BarChart3 },
   { id: 'assets', label: 'Aset & Inventaris', icon: Building2 },
 ];
 
@@ -61,6 +64,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   brand,
   currentUser,
   unpaidCount,
+  marginAlertCount = 0,
   onOpenBrandModal,
   onExportBackup,
   onLogout,
@@ -151,6 +155,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {visibleNavItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
+          const badgeCount =
+            item.id === 'settlement'
+              ? unpaidCount
+              : item.id === 'analytics'
+              ? marginAlertCount
+              : 0;
+          const badgeTone = item.id === 'analytics' ? 'bg-amber-500 text-stone-950' : 'bg-rose-600 text-white';
           return (
             <button
               key={item.id}
@@ -162,7 +173,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={`w-full flex items-center ${
                 isCollapsed
                   ? 'justify-center px-2 py-2.5 relative'
-                  : item.id === 'settlement'
+                  : badgeCount > 0
                   ? 'justify-between px-3.5 py-2.5'
                   : 'gap-3 px-3.5 py-2.5'
               } rounded-xl text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bakery-500 ${
@@ -174,9 +185,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {isCollapsed ? (
                 <>
                   <Icon className="w-[18px] h-[18px] shrink-0" />
-                  {item.id === 'settlement' && unpaidCount > 0 && (
-                    <span className="absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-md text-[10px] font-bold bg-rose-600 text-white flex items-center justify-center tabular-nums">
-                      {unpaidCount}
+                  {badgeCount > 0 && (
+                    <span
+                      className={`absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-md text-[10px] font-bold flex items-center justify-center tabular-nums ${badgeTone}`}
+                    >
+                      {badgeCount}
                     </span>
                   )}
                 </>
@@ -186,9 +199,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
-                  {item.id === 'settlement' && unpaidCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-md text-[11px] font-bold bg-rose-600 text-white tabular-nums">
-                      {unpaidCount}
+                  {badgeCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[11px] font-bold tabular-nums ${badgeTone}`}
+                    >
+                      {badgeCount}
                     </span>
                   )}
                 </>

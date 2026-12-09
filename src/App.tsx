@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
 import { PWAUpdateToast } from './components/common/PWAUpdateToast';
@@ -19,6 +19,7 @@ import { PurchaseNotaModal } from './components/modals/PurchaseNotaModal';
 import { ReceiptModal } from './components/modals/ReceiptModal';
 import { StockAdjustModal } from './components/modals/StockAdjustModal';
 import { AccountsView } from './components/views/AccountsView';
+import { AnalyticsView } from './components/views/AnalyticsView';
 import { AppsScriptView } from './components/views/AppsScriptView';
 import { AssetsView } from './components/views/AssetsView';
 import { CashflowView } from './components/views/CashflowView';
@@ -86,6 +87,11 @@ import {
   setupCloudAdmin,
   updateCloudUser,
 } from './utils/cloudSync';
+import {
+  computeActualMarginReport,
+  simulatePurchaseNotaMarginImpact,
+  syncProductsCostFromBOM,
+} from './utils/analyticsLogic';
 import {
   resolveCustomerPhone,
   sanitizeCustomerRecord,
@@ -437,13 +443,16 @@ export default function App() {
     onConfirm: () => {},
   });
 
-  const notify = useCallback((message: string, type: ToastMessage['type'] = 'info') => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { id, message, type }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3000);
-  }, []);
+  const notify = useCallback(
+    (message: string, type: ToastMessage['type'] = 'info', durationMs = 3000) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [...prev, { id, message, type }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, durationMs);
+    },
+    []
+  );
 
   useEffect(() => {
     document.title = `${state.brand.name} — ERP Bakery & POS`;
@@ -1148,6 +1157,12 @@ export default function App() {
     updatePrice: boolean;
     recordCashflow: boolean;
   }) => {
+    const marginImpact = simulatePurchaseNotaMarginImpact({
+      products: state.products,
+      ingredients: state.ingredients,
+      notaItems: payload.items,
+      updatePrice: payload.updatePrice,
+    });
     const res = applyPurchaseNota(state, payload);
     if (!res.ok) {
       notify(res.error, 'error');
@@ -1156,6 +1171,35 @@ export default function App() {
     commitState(res.nextState, true);
     setPurchaseNotaOpen(false);
     notify(`Nota ${res.nota.id} tersimpan & stok bahan bertambah!`, 'success');
+    if (marginImpact.impactedProducts.length > 0) {
+      const sampleNames = marginImpact.impactedProducts
+        .slice(0, 2)
+        .map((p) => `${p.name} (${p.statusLabel} ${p.newMarginPct}%)`)
+        .join(', ');
+      const extraCount =
+        marginImpact.impactedProducts.length > 2
+          ? ` +${marginImpact.impactedProducts.length - 2} lainnya`
+          : '';
+      notify(
+        `Alert Margin Otomatis: Kenaikan harga bahan menggerus margin ${sampleNames}${extraCount}. Cek Analitik & Margin!`,
+        'error',
+        6500
+      );
+    }
+  };
+
+  const handleSyncProductCostsFromBOM = (productIds?: string[]) => {
+    const { nextProducts, updatedCount } = syncProductsCostFromBOM(
+      state.products,
+      state.ingredients,
+      productIds
+    );
+    if (updatedCount === 0) {
+      notify('Semua HPP katalog produk sudah selaras dengan HPP BOM terkini.', 'info');
+      return;
+    }
+    commitState({ ...state, products: nextProducts }, true);
+    notify(`HPP katalog pada ${updatedCount} produk disinkronkan dari BOM terkini!`, 'success');
   };
 
   const handleAdjustProductStock = (productId: string, delta: number) => {
@@ -1604,6 +1648,10 @@ export default function App() {
   const unpaidPOCount = state.preorders.filter(
     (p) => p && p.status !== 'Dibatalkan' && (Number(p.total) || 0) - (Number(p.paidAmount) || 0) > 0
   ).length;
+  const marginAlertCount = useMemo(
+    () => computeActualMarginReport(state.products, state.ingredients).summary.alertCount,
+    [state.products, state.ingredients]
+  );
 
   const isMobileMode = viewMode === 'mobile';
   const loginBrand: BrandConfig = cloudBrandName
@@ -1667,6 +1715,7 @@ export default function App() {
           brand={state.brand}
           currentUser={session.user}
           unpaidCount={unpaidPOCount}
+          marginAlertCount={marginAlertCount}
           onOpenBrandModal={handleOpenBrandModalGuarded}
           onExportBackup={handleExportBackup}
           onLogout={handleLogout}
@@ -1879,6 +1928,7 @@ export default function App() {
             {effectiveTab === 'products' && (
               <ProductsView
                 products={state.products}
+                ingredients={state.ingredients}
                 isMobileMode={isMobileMode}
                 onOpenProductModal={(prod) => {
                   setEditingProduct(prod || null);
@@ -1887,6 +1937,7 @@ export default function App() {
                 onOpenBOMModal={(prod) => setEditingBOMProduct(prod)}
                 onAdjustProductStock={handleAdjustProductStock}
                 onDeleteProduct={handleDeleteProduct}
+                onSyncProductCostsFromBOM={handleSyncProductCostsFromBOM}
               />
             )}
 
@@ -1929,6 +1980,22 @@ export default function App() {
                   downloadCSV(buildCashflowCSV(state.cashflow), filename);
                   notify(`File ${filename} berhasil diunduh.`, 'success');
                 }}
+              />
+            )}
+
+            {effectiveTab === 'analytics' && (
+              <AnalyticsView
+                products={state.products}
+                ingredients={state.ingredients}
+                sales={state.sales}
+                preorders={state.preorders}
+                isMobileMode={isMobileMode}
+                onEditProduct={(prod) => {
+                  setEditingProduct(prod);
+                  setProductModalOpen(true);
+                }}
+                onOpenBOMModal={(prod) => setEditingBOMProduct(prod)}
+                onSyncProductCostsFromBOM={handleSyncProductCostsFromBOM}
               />
             )}
 
@@ -2013,6 +2080,7 @@ export default function App() {
           activeTab={effectiveTab}
           currentUser={session.user}
           unpaidCount={unpaidPOCount}
+          marginAlertCount={marginAlertCount}
           onSelectTab={handleSelectTab}
           onOpenBrandModal={handleOpenBrandModalGuarded}
           onLogout={handleLogout}
@@ -2088,6 +2156,7 @@ export default function App() {
         isOpen={isPurchaseNotaOpen}
         preselectIngredientId={preselectIngId}
         ingredients={state.ingredients}
+        products={state.products}
         onClose={() => setPurchaseNotaOpen(false)}
         onSave={handleSavePurchaseNota}
         onNotify={notify}

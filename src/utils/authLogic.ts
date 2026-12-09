@@ -17,6 +17,7 @@ const ROLE_ALLOWED_TABS: Record<UserRole, TabId[]> = {
     'products',
     'ingredients',
     'cashflow',
+    'analytics',
     'assets',
     'accounts',
     'appscript',

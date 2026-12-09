@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  BarChart3,
   Building2,
   CalendarDays,
   Cloud,
@@ -25,6 +26,7 @@ interface MobileBottomNavProps {
   activeTab: TabId;
   currentUser: UserAccountPublic;
   unpaidCount: number;
+  marginAlertCount?: number;
   onSelectTab: (tab: TabId) => void;
   onOpenBrandModal: () => void;
   onLogout: () => void;
@@ -55,6 +57,7 @@ const MORE_MENU_TABS: Array<{
   { id: 'products', label: 'Katalog Produk', subtitle: 'Harga, stok & foto', icon: Package },
   { id: 'ingredients', label: 'Bahan & Nota', subtitle: 'Stok dapur & belanja', icon: ReceiptText },
   { id: 'cashflow', label: 'Arus Kas', subtitle: 'Masuk, keluar & CSV', icon: Wallet },
+  { id: 'analytics', label: 'Analitik & Margin', subtitle: 'Tren omzet, terlaris & HPP', icon: BarChart3 },
   { id: 'assets', label: 'Aset & Alat', subtitle: 'Inventaris peralatan', icon: Building2 },
   { id: 'accounts', label: 'Akun & Akses', subtitle: 'Profil, sandi & staf', icon: Users },
   { id: 'appscript', label: 'Google Sheets', subtitle: 'Database cloud GSheet', icon: Cloud },
@@ -65,6 +68,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
   currentUser,
   unpaidCount,
+  marginAlertCount = 0,
   onSelectTab,
   onOpenBrandModal,
   onLogout,
@@ -168,6 +172,11 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                     {item.id === 'settlement' && unpaidCount > 0 && (
                       <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-bold tabular-nums">
                         {unpaidCount}
+                      </span>
+                    )}
+                    {item.id === 'analytics' && marginAlertCount > 0 && (
+                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-amber-500 text-stone-950 text-[10px] font-bold tabular-nums">
+                        {marginAlertCount}
                       </span>
                     )}
                   </button>

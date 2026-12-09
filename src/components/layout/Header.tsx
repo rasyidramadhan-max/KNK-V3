@@ -41,6 +41,10 @@ export const PAGE_META: Record<TabId, { title: string; subtitle: string }> = {
     title: 'Arus Kas',
     subtitle: 'Pencatatan uang masuk dan keluar lengkap dengan export CSV',
   },
+  analytics: {
+    title: 'Analitik & Margin',
+    subtitle: 'Grafik tren omzet harian/bulanan, produk terlaris, dan alert margin aktual BOM',
+  },
   assets: {
     title: 'Aset & Inventaris',
     subtitle: 'Daftar peralatan oven, mixer, showcase, dan kondisi aset',

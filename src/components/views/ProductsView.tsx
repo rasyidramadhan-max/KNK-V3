@@ -1,24 +1,42 @@
-import React from 'react';
-import type { Product } from '../../types/erp';
+import React, { useMemo } from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
+import type { Ingredient, Product } from '../../types/erp';
+import { computeActualMarginReport } from '../../utils/analyticsLogic';
 import { formatRupiah, getProductFallbackImage } from '../../utils/format';
 
 interface ProductsViewProps {
   products: Product[];
+  ingredients?: Ingredient[];
   isMobileMode?: boolean;
   onOpenProductModal: (product?: Product) => void;
   onOpenBOMModal: (product: Product) => void;
   onAdjustProductStock: (productId: string, delta: number) => void;
   onDeleteProduct: (product: Product) => void;
+  onSyncProductCostsFromBOM?: (productIds?: string[]) => void;
 }
 
 export const ProductsView: React.FC<ProductsViewProps> = ({
   products,
+  ingredients = [],
   isMobileMode = false,
   onOpenProductModal,
   onOpenBOMModal,
   onAdjustProductStock,
   onDeleteProduct,
+  onSyncProductCostsFromBOM,
 }) => {
+  const marginReport = useMemo(
+    () => computeActualMarginReport(products, ingredients),
+    [products, ingredients]
+  );
+  const marginMap = useMemo(
+    () => new Map(marginReport.items.map((item) => [item.productId, item])),
+    [marginReport]
+  );
+  const outdatedIds = useMemo(
+    () => marginReport.items.filter((i) => i.isCostOutdated).map((i) => i.productId),
+    [marginReport]
+  );
   return (
     <div className="space-y-3.5 sm:space-y-5">
       <div className="flex items-center justify-between gap-3 bg-white p-3.5 sm:p-4 rounded-2xl border border-stone-200/80">
@@ -37,6 +55,36 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         </button>
       </div>
 
+      {ingredients.length > 0 && (marginReport.summary.alertCount > 0 || outdatedIds.length > 0) && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2.5 tabular-nums">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="min-w-0 text-xs">
+              <p className="font-bold text-amber-950">
+                {marginReport.summary.alertCount > 0
+                  ? `${marginReport.summary.alertCount} produk mengalami penipisan/kerugian margin aktual.`
+                  : `${outdatedIds.length} produk memiliki HPP katalog yang berbeda dari HPP BOM terbaru.`}
+              </p>
+              {outdatedIds.length > 0 && (
+                <p className="text-[11px] text-amber-800">
+                  {outdatedIds.length} produk perlu sinkronisasi HPP BOM agar margin katalog akurat.
+                </p>
+              )}
+            </div>
+          </div>
+          {outdatedIds.length > 0 && onSyncProductCostsFromBOM && (
+            <button
+              type="button"
+              onClick={() => onSyncProductCostsFromBOM(outdatedIds)}
+              className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Sinkron HPP BOM ({outdatedIds.length})</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Mobile Compact Cards */}
       <div className={`${isMobileMode ? 'space-y-2.5' : 'space-y-2.5 md:hidden'}`}>
         {products.length === 0 ? (
@@ -45,7 +93,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </div>
         ) : (
           products.map((p) => {
-            const margin = Number(p.price) - Number(p.cost);
+            const analysis = marginMap.get(p.id);
+            const effectiveCost =
+              ingredients.length > 0 && analysis ? analysis.actualBomCost : Number(p.cost);
+            const margin = Number(p.price) - effectiveCost;
+            const marginPct = analysis?.actualMarginPct;
             const fallback = getProductFallbackImage(p.name, p.category);
             return (
               <div
@@ -77,14 +129,30 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                     </div>
                     <p className="text-[10px] text-stone-500">
                       {p.category} · {(p.bom || []).length} bahan BOM
+                      {analysis && analysis.status !== 'healthy'
+                        ? ` · ${analysis.statusLabel} (${marginPct}%)`
+                        : ''}
                     </p>
-                    <div className="flex items-center gap-2.5 mt-1 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-1 text-[11px]">
                       <span className="font-extrabold text-bakery-700">
                         {formatRupiah(p.price)}
                       </span>
-                      <span className="text-stone-400">HPP {formatRupiah(p.cost)}</span>
-                      <span className="text-emerald-700 font-semibold">
-                        +{formatRupiah(margin)}
+                      <span className="text-stone-400">
+                        {analysis?.hasBom && ingredients.length > 0 ? 'BOM ' : 'HPP '}
+                        {formatRupiah(effectiveCost)}
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          margin <= 0
+                            ? 'text-rose-600'
+                            : analysis?.status === 'thin'
+                            ? 'text-amber-700'
+                            : analysis?.status === 'critical'
+                            ? 'text-rose-600'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        {margin >= 0 ? `+${formatRupiah(margin)}` : formatRupiah(margin)}
                       </span>
                     </div>
                   </div>
@@ -170,7 +238,16 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 </tr>
               ) : (
                 products.map((p) => {
-                  const margin = Number(p.price) - Number(p.cost);
+                  const analysis = marginMap.get(p.id);
+                  const effectiveCost =
+                    ingredients.length > 0 && analysis ? analysis.actualBomCost : Number(p.cost);
+                  const margin = Number(p.price) - effectiveCost;
+                  const marginPct =
+                    analysis && ingredients.length > 0
+                      ? analysis.actualMarginPct
+                      : Number(p.price) > 0
+                      ? Math.round((margin / Number(p.price)) * 1000) / 10
+                      : 0;
                   const fallback = getProductFallbackImage(p.name, p.category);
                   return (
                     <tr key={p.id} className="hover:bg-stone-50">
@@ -187,15 +264,36 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                           />
                           <div>
                             <p className="font-bold text-stone-900 text-xs sm:text-sm">{p.name}</p>
-                            <p className="text-[11px] text-stone-400">
-                              Laba: {formatRupiah(margin)} · {(p.bom || []).length} bahan BOM
+                            <p
+                              className={`text-[11px] ${
+                                analysis && ingredients.length > 0 && analysis.status !== 'healthy'
+                                  ? analysis.status === 'thin'
+                                    ? 'text-amber-700 font-semibold'
+                                    : 'text-rose-600 font-semibold'
+                                  : 'text-stone-400'
+                              }`}
+                            >
+                              Laba: {formatRupiah(margin)} ({marginPct}%) · {(p.bom || []).length}{' '}
+                              bahan BOM
+                              {analysis && ingredients.length > 0 && analysis.status !== 'healthy'
+                                ? ` · ${analysis.statusLabel}`
+                                : ''}
                             </p>
                           </div>
                         </div>
                       </td>
                       <td className="py-3 px-4 text-xs text-stone-600">{p.category}</td>
                       <td className="py-3 px-4 text-right text-xs text-stone-600">
-                        {formatRupiah(p.cost)}
+                        <p className="font-semibold text-stone-800">{formatRupiah(p.cost)}</p>
+                        {analysis && ingredients.length > 0 && analysis.isCostOutdated && (
+                          <p
+                            className={`text-[10px] font-semibold ${
+                              analysis.costDeltaRp > 0 ? 'text-rose-600' : 'text-emerald-700'
+                            }`}
+                          >
+                            BOM: {formatRupiah(analysis.actualBomCost)}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right text-xs font-bold text-stone-900">
                         {formatRupiah(p.price)}

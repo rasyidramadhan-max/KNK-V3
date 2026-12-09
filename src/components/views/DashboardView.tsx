@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Eye, EyeOff, Flame, MessageCircle } from 'lucide-react';
+import { AlertTriangle, Copy, Eye, EyeOff, Flame, MessageCircle } from 'lucide-react';
 import type { AppState, TabId, UserRole } from '../../types/erp';
+import { computeActualMarginReport } from '../../utils/analyticsLogic';
 import { canAccessTab } from '../../utils/authLogic';
 import {
   buildCookingScheduleWhatsAppMessage,
@@ -62,10 +63,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const recentCashflow = state.cashflow.slice(0, 6);
   const canEditBrand = userRole === 'admin';
   const canCashflow = canAccessTab(userRole, 'cashflow');
+  const canAnalytics = canAccessTab(userRole, 'analytics');
+  const canProducts = canAccessTab(userRole, 'products');
   const canIngredients = canAccessTab(userRole, 'ingredients');
   const canAssets = canAccessTab(userRole, 'assets');
   const canPreOrder = canAccessTab(userRole, 'preorder');
   const canProduction = canAccessTab(userRole, 'production');
+  const marginReport = useMemo(
+    () => computeActualMarginReport(state.products, state.ingredients),
+    [state.products, state.ingredients]
+  );
+  const erodedHealthyCount = useMemo(
+    () => marginReport.alertItems.filter((i) => i.status === 'healthy').length,
+    [marginReport.alertItems]
+  );
   const liveDate = new Date().toLocaleDateString('id-ID', {
     weekday: 'long',
     day: 'numeric',
@@ -166,6 +177,65 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Alert Margin Produk Otomatis */}
+      {marginReport.alertItems.length > 0 && (
+        <section
+          aria-label="Alert Margin Produk"
+          className="bg-rose-50/90 rounded-2xl border border-rose-200 p-3.5 sm:p-4 space-y-2.5 tabular-nums"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <div className="min-w-0">
+                <h3 className="text-xs sm:text-sm font-extrabold text-rose-950">
+                  Alert Margin Aktual: {marginReport.alertItems.length} Produk Perlu Tinjauan Harga
+                </h3>
+                <p className="text-[11px] text-rose-800">
+                  HPP BOM terkini mendekati atau melebihi harga jual (Rugi{' '}
+                  {marginReport.summary.lossCount} · Kritis {marginReport.summary.criticalCount} ·
+                  Menipis {marginReport.summary.thinCount}
+                  {erodedHealthyCount > 0 ? ` · Tergerus ${erodedHealthyCount}` : ''})
+                </p>
+              </div>
+            </div>
+            {(canAnalytics || canProducts) && (
+              <button
+                type="button"
+                onClick={() => onNavigate(canAnalytics ? 'analytics' : 'products')}
+                className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold whitespace-nowrap transition"
+              >
+                {canAnalytics ? 'Buka Analitik & Margin' : 'Tinjau Produk'}
+              </button>
+            )}
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {marginReport.alertItems.slice(0, 3).map((item) => {
+              const isErodedHealthy = item.status === 'healthy';
+              const statusText = isErodedHealthy ? 'Tergerus' : item.statusLabel;
+              const statusColorClass =
+                isErodedHealthy || item.status === 'thin' ? 'text-amber-700' : 'text-rose-700';
+              return (
+                <div
+                  key={item.productId}
+                  className="bg-white/90 rounded-xl border border-rose-200/80 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-stone-900 truncate">{item.name}</p>
+                    <p className="text-[10px] text-stone-500 truncate">
+                      HPP BOM {formatRupiah(item.actualBomCost)} / Jual{' '}
+                      {formatRupiah(item.sellingPrice)}
+                    </p>
+                  </div>
+                  <span className={`text-[11px] font-extrabold shrink-0 ${statusColorClass}`}>
+                    {statusText} ({item.actualMarginPct}%)
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Jadwal Masak & Daftar PO per Kloter */}
       <section

@@ -8,6 +8,7 @@ export type TabId =
   | 'products'
   | 'ingredients'
   | 'cashflow'
+  | 'analytics'
   | 'assets'
   | 'accounts'
   | 'appscript'

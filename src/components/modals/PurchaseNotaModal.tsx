@@ -1,12 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
-import type { Ingredient, PurchaseItem } from '../../types/erp';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
+import type { Ingredient, Product, PurchaseItem } from '../../types/erp';
+import { simulatePurchaseNotaMarginImpact } from '../../utils/analyticsLogic';
 import { formatRupiah } from '../../utils/format';
 
 interface PurchaseNotaModalProps {
   isOpen: boolean;
   preselectIngredientId: string | null;
   ingredients: Ingredient[];
+  products: Product[];
   onClose: () => void;
   onSave: (payload: {
     notaNo: string;
@@ -24,6 +26,7 @@ export const PurchaseNotaModal: React.FC<PurchaseNotaModalProps> = ({
   isOpen,
   preselectIngredientId,
   ingredients,
+  products,
   onClose,
   onSave,
   onNotify,
@@ -53,6 +56,17 @@ export const PurchaseNotaModal: React.FC<PurchaseNotaModalProps> = ({
       setRecordCashflow(true);
     }
   }, [isOpen, preselectIngredientId, ingredients]);
+
+  const marginSimulation = useMemo(
+    () =>
+      simulatePurchaseNotaMarginImpact({
+        products,
+        ingredients,
+        notaItems: items,
+        updatePrice,
+      }),
+    [products, ingredients, items, updatePrice]
+  );
 
   if (!isOpen) return null;
 
@@ -201,7 +215,7 @@ export const PurchaseNotaModal: React.FC<PurchaseNotaModalProps> = ({
                 aria-label="Harga total aktual nota"
                 value={itemActualTotal}
                 onChange={(e) => setItemActualTotal(e.target.value)}
-                placeholder="Total Rp Nota"
+                placeholder="Total Rp"
                 className="col-span-3 px-2 py-2 rounded-xl border border-stone-200 text-xs tabular-nums"
               />
               <button
@@ -288,6 +302,63 @@ export const PurchaseNotaModal: React.FC<PurchaseNotaModalProps> = ({
               Catat otomatis sebagai Uang Keluar dari Saldo GoPay (Arus Kas)
             </label>
           </div>
+
+          {marginSimulation.impactedProducts.length > 0 && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50/90 p-3 space-y-2 tabular-nums"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-rose-900">
+                    Alert Margin Otomatis: {marginSimulation.impactedProducts.length} Produk
+                    Terdampak Kenaikan Harga Bahan
+                  </p>
+                  <p className="text-[11px] text-rose-700 leading-snug">
+                    {marginSimulation.priceIncreasedIngredients
+                      .map(
+                        (ing) =>
+                          `${ing.name}: ${formatRupiah(ing.oldUnitCost)} → ${formatRupiah(ing.newUnitCost)}/${ing.unit} (+${ing.deltaPct}%)`
+                      )
+                      .join(' · ')}
+                  </p>
+                </div>
+              </div>
+              <div className="divide-y divide-rose-200/70 bg-white/80 rounded-lg border border-rose-200/70">
+                {marginSimulation.impactedProducts.map((impact) => {
+                  const isAmberTone = impact.newStatus === 'healthy' || impact.newStatus === 'thin';
+                  const displayLabel =
+                    impact.newStatus === 'healthy' ? 'Tergerus' : impact.statusLabel;
+                  return (
+                    <div
+                      key={impact.productId}
+                      className="px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-stone-900 truncate">{impact.name}</p>
+                        <p className="text-stone-600">
+                          HPP BOM: {formatRupiah(impact.oldBomCost)} →{' '}
+                          <strong className={isAmberTone ? 'text-amber-700' : 'text-rose-700'}>
+                            {formatRupiah(impact.newBomCost)}
+                          </strong>{' '}
+                          (Jual {formatRupiah(impact.sellingPrice)})
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className={`font-extrabold ${isAmberTone ? 'text-amber-700' : 'text-rose-700'}`}>
+                          {displayLabel} ({impact.newMarginPct}%)
+                        </p>
+                        <p className={`text-[10px] ${isAmberTone ? 'text-amber-600' : 'text-rose-600'}`}>
+                          Turun {impact.marginDropPctPoints}%
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2 border-t border-stone-100">
             <button
