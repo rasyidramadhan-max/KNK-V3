@@ -24,6 +24,7 @@ import {
   createBackupBundle,
   extractProductionGroupNames,
   executeProductionBatch,
+  formatKloterDateLabel,
   formatKloterFromDate,
   getIngredientStockValue,
   getPOProductionProgress,
@@ -39,7 +40,9 @@ import {
   sanitizeAppState,
   sanitizePreOrderRecord,
   sanitizeProductionBatchRecord,
+  summarizeCookingSchedule,
   summarizePOProductionGroups,
+  summarizeSettlementByKloter,
   updateCartItemPrice,
   updateExistingPO,
 } from './erpLogic';
@@ -1158,6 +1161,158 @@ test('PO production group classification: date->KLO-MMDDYY, normalize, assign, e
     assert.equal(parsed.state.preorders[1].productionGroup, 'Kloter Siang');
   }
 });
+
+test('summarizeCookingSchedule groups active POs chronologically by kloter with customer details and product totals', () => {
+  assert.ok(formatKloterDateLabel('KLO-120926').length > 0);
+  assert.equal(formatKloterDateLabel('invalid'), '');
+
+  const base = createFixtureState();
+  const po1: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-201',
+    customer: 'Ibu Melati',
+    dueDate: '2026-12-10',
+    status: 'Menunggu',
+    productionGroup: 'KLO-121526',
+    items: [{ id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 10 }],
+  };
+  const po2: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-202',
+    customer: 'Pak Budi',
+    dueDate: '2026-12-09',
+    status: 'Diproses',
+    productionGroup: 'KLO-120926',
+    items: [{ id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 6 }],
+  };
+  const po3: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-203',
+    customer: 'Kafe Senja',
+    dueDate: '2026-12-11',
+    status: 'Menunggu',
+    items: [{ id: 'PRD-02', name: 'Pain au Chocolat', price: 27000, qty: 8 }],
+  };
+  const poReady: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-204',
+    customer: 'Sudah Siap',
+    status: 'Siap Diambil',
+    productionGroup: 'KLO-120926',
+  };
+  const poCancelled: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-205',
+    customer: 'Batal',
+    status: 'Dibatalkan',
+    productionGroup: 'KLO-120926',
+  };
+
+  const prod = executeProductionBatch(
+    { ...base, preorders: [po1, po2, po3, poReady, poCancelled] },
+    { productId: 'PRD-01', qty: 4, poIds: ['PO-201'], batchId: 'BCH-COOK' }
+  );
+  assert.equal(prod.ok, true);
+  if (!prod.ok) return;
+
+  const schedule = summarizeCookingSchedule(prod.nextState.preorders, prod.nextState.productions);
+  assert.equal(schedule.totalGroups, 3);
+  assert.equal(schedule.totalPOs, 3);
+  assert.equal(schedule.totalPcs, 24);
+  assert.equal(schedule.totalRemainPcs, 20);
+
+  // Sorted earliest kloter date first (KLO-120926), then KLO-121526, then ungrouped
+  assert.equal(schedule.groups[0].label, 'KLO-120926');
+  assert.equal(schedule.groups[0].pos[0].customer, 'Pak Budi');
+  assert.equal(schedule.groups[0].remainPcs, 6);
+
+  assert.equal(schedule.groups[1].label, 'KLO-121526');
+  assert.equal(schedule.groups[1].pos[0].customer, 'Ibu Melati');
+  assert.equal(schedule.groups[1].pos[0].producedPcs, 4);
+  assert.equal(schedule.groups[1].pos[0].remainPcs, 6);
+  assert.equal(schedule.groups[1].productTotals[0].remainQty, 6);
+
+  assert.equal(schedule.groups[2].isUngrouped, true);
+  assert.equal(schedule.groups[2].label, 'Belum Masuk Kloter');
+  assert.equal(schedule.groups[2].pos[0].id, 'PO-203');
+});
+
+test('summarizeSettlementByKloter groups active POs by kloter with totals, paid counts, and remaining receivables', () => {
+  const base = createFixtureState();
+  const preorders: PreOrder[] = [
+    {
+      ...base.preorders[0],
+      id: 'PO-301',
+      customer: 'Ibu Melati',
+      dueDate: '2026-12-10',
+      status: 'Menunggu',
+      productionGroup: 'KLO-120926',
+      total: 390000,
+      paidAmount: 150000,
+    },
+    {
+      ...base.preorders[0],
+      id: 'PO-302',
+      customer: 'PT Maju',
+      dueDate: '2026-12-10',
+      status: 'Diproses',
+      productionGroup: 'KLO-120926',
+      total: 430000,
+      paidAmount: 430000,
+    },
+    {
+      ...base.preorders[0],
+      id: 'PO-303',
+      customer: 'Pak Andi',
+      dueDate: '2026-12-12',
+      status: 'Menunggu',
+      total: 200000,
+      paidAmount: 50000,
+    },
+    {
+      ...base.preorders[0],
+      id: 'PO-304',
+      customer: 'Lunas Kloter Lain',
+      dueDate: '2026-12-08',
+      status: 'Selesai',
+      productionGroup: 'KLO-120826',
+      total: 100000,
+      paidAmount: 100000,
+    },
+    {
+      ...base.preorders[0],
+      id: 'PO-305',
+      customer: 'Dibatalkan',
+      status: 'Dibatalkan',
+      productionGroup: 'KLO-120926',
+      total: 500000,
+      paidAmount: 0,
+    },
+  ];
+
+  const groups = summarizeSettlementByKloter(preorders);
+  assert.equal(groups.length, 3);
+
+  // Unpaid kloters first, sorted by kloter date then ungrouped, settled kloter last
+  assert.equal(groups[0].label, 'KLO-120926');
+  assert.equal(groups[0].totalPOCount, 2);
+  assert.equal(groups[0].paidPOCount, 1);
+  assert.equal(groups[0].unpaidPOCount, 1);
+  assert.equal(groups[0].totalAmount, 820000);
+  assert.equal(groups[0].paidAmount, 580000);
+  assert.equal(groups[0].remainingAmount, 240000);
+  assert.equal(groups[0].unpaidPOs[0].id, 'PO-301');
+
+  assert.equal(groups[1].label, 'Tanpa Kloter');
+  assert.equal(groups[1].isUngrouped, true);
+  assert.equal(groups[1].remainingAmount, 150000);
+
+  assert.equal(groups[2].label, 'KLO-120826');
+  assert.equal(groups[2].unpaidPOCount, 0);
+  assert.equal(groups[2].paidPOCount, 1);
+  assert.equal(groups[2].remainingAmount, 0);
+});
+
 
 
 

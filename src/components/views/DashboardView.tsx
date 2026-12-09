@@ -1,7 +1,8 @@
 import React from 'react';
+import { Flame } from 'lucide-react';
 import type { AppState, TabId, UserRole } from '../../types/erp';
 import { canAccessTab } from '../../utils/authLogic';
-import { computeDashboardMetrics } from '../../utils/erpLogic';
+import { computeDashboardMetrics, summarizeCookingSchedule } from '../../utils/erpLogic';
 import { formatRupiah } from '../../utils/format';
 
 interface DashboardViewProps {
@@ -10,6 +11,7 @@ interface DashboardViewProps {
   isMobileMode: boolean;
   onNavigate: (tab: TabId) => void;
   onOpenBrandModal: () => void;
+  onProducePOs?: (poIds: string[]) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -18,13 +20,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   isMobileMode,
   onNavigate,
   onOpenBrandModal,
+  onProducePOs,
 }) => {
   const metrics = computeDashboardMetrics(state);
+  const cookingSchedule = summarizeCookingSchedule(state.preorders, state.productions);
   const recentCashflow = state.cashflow.slice(0, 6);
   const canEditBrand = userRole === 'admin';
   const canCashflow = canAccessTab(userRole, 'cashflow');
   const canIngredients = canAccessTab(userRole, 'ingredients');
   const canAssets = canAccessTab(userRole, 'assets');
+  const canPreOrder = canAccessTab(userRole, 'preorder');
+  const canProduction = canAccessTab(userRole, 'production');
   const liveDate = new Date().toLocaleDateString('id-ID', {
     weekday: 'long',
     day: 'numeric',
@@ -125,6 +131,176 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Jadwal Masak & Daftar PO per Kloter */}
+      <section
+        aria-label="Jadwal Masak dan Daftar Pre-Order"
+        className="bg-white rounded-2xl border border-stone-200/80 overflow-hidden"
+      >
+        <div className="px-4 sm:px-5 py-3 border-b border-stone-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="font-bold text-stone-900 text-xs sm:text-sm">
+              Jadwal Masak & Daftar PO
+            </h3>
+            <p className="text-[11px] text-stone-500 tabular-nums">
+              {cookingSchedule.totalPOs > 0
+                ? `${cookingSchedule.totalGroups} kloter jadwal · ${cookingSchedule.totalPOs} PO aktif · Sisa ${cookingSchedule.totalRemainPcs} dari ${cookingSchedule.totalPcs} pcs perlu dimasak`
+                : 'Belum ada jadwal masak PO aktif saat ini'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {canPreOrder && (
+              <button
+                type="button"
+                onClick={() => onNavigate('preorder')}
+                className="text-xs font-semibold text-bakery-700 hover:underline whitespace-nowrap"
+              >
+                Kelola PO
+              </button>
+            )}
+            {canProduction && (
+              <button
+                type="button"
+                onClick={() => onNavigate('production')}
+                className="px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-[11px] font-semibold text-stone-700 transition whitespace-nowrap"
+              >
+                Buka Produksi
+              </button>
+            )}
+          </div>
+        </div>
+
+        {cookingSchedule.groups.length === 0 ? (
+          <div className="p-5 text-center space-y-2">
+            <p className="text-xs text-stone-500">
+              Semua Pre-Order sudah selesai dimasak atau belum ada PO aktif yang dijadwalkan.
+            </p>
+            {canPreOrder && (
+              <button
+                type="button"
+                onClick={() => onNavigate('preorder')}
+                className="px-3.5 py-2 rounded-xl bg-bakery-600 hover:bg-bakery-700 text-white text-xs font-semibold transition"
+              >
+                Lihat Daftar Pre-Order
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="divide-y divide-stone-100">
+            {cookingSchedule.groups.map((group) => (
+              <div key={group.groupKey} className="p-4 sm:p-5 space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm font-extrabold text-stone-900 tabular-nums">
+                      <span>{group.label}</span>
+                      {group.scheduleDateLabel && (
+                        <>
+                          <span aria-hidden="true" className="text-stone-400 font-normal">
+                            ·
+                          </span>
+                          <span className="font-semibold text-bakery-700">
+                            {group.scheduleDateLabel}
+                          </span>
+                        </>
+                      )}
+                      <span aria-hidden="true" className="text-stone-400 font-normal">
+                        ·
+                      </span>
+                      <span className="text-xs font-semibold text-stone-600">
+                        {group.poCount} PO
+                      </span>
+                      <span aria-hidden="true" className="text-stone-400 font-normal">
+                        ·
+                      </span>
+                      <span
+                        className={`text-xs font-bold ${
+                          group.remainPcs > 0 ? 'text-amber-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {group.remainPcs > 0
+                          ? `Sisa masak ${group.remainPcs}/${group.totalPcs} pcs`
+                          : `Semua ${group.totalPcs} pcs selesai dimasak`}
+                      </span>
+                    </div>
+                    {group.productTotals.length > 0 && (
+                      <p className="text-[11px] text-stone-600 mt-1 tabular-nums">
+                        <span className="font-semibold text-stone-700">Rekap masak: </span>
+                        {group.productTotals
+                          .map((item) =>
+                            item.remainQty === item.totalQty
+                              ? `${item.name} (${item.totalQty} pcs)`
+                              : `${item.name} (sisa ${item.remainQty}/${item.totalQty} pcs)`
+                          )
+                          .join(' · ')}
+                      </p>
+                    )}
+                  </div>
+
+                  {canProduction && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onProducePOs ? onProducePOs(group.poIds) : onNavigate('production')
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-bakery-600 hover:bg-bakery-700 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                    >
+                      <Flame className="w-3.5 h-3.5" />
+                      <span>Masak Kloter ({group.poCount})</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Daftar PO dan Pelanggan dalam Kloter */}
+                <div className="rounded-xl bg-stone-50/80 border border-stone-200/70 divide-y divide-stone-200/60">
+                  {group.pos.map((po) => (
+                    <div
+                      key={po.id}
+                      className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs tabular-nums"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-bold text-stone-900">{po.id}</span>
+                          <span className="font-semibold text-stone-800">{po.customer}</span>
+                          <span aria-hidden="true" className="text-stone-400">
+                            ·
+                          </span>
+                          <span className="text-[11px] text-stone-500">
+                            Ambil: {po.dueDate}
+                          </span>
+                          <span aria-hidden="true" className="text-stone-400">
+                            ·
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              po.status === 'Diproses' ? 'text-amber-700' : 'text-stone-600'
+                            }`}
+                          >
+                            {po.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-stone-500 mt-0.5 truncate">
+                          {po.itemsSummary
+                            .map((it) => `${it.name} ×${it.orderedQty}`)
+                            .join(', ')}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                          po.remainPcs > 0 ? 'text-amber-800' : 'text-emerald-700'
+                        }`}
+                      >
+                        {po.remainPcs > 0
+                          ? `Progres ${po.producedPcs}/${po.totalPcs} pcs`
+                          : `Siap (${po.totalPcs} pcs)`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Dashboard 2 Columns */}
       <div

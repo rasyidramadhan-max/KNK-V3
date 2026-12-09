@@ -1687,6 +1687,15 @@ export default function App() {
                 isMobileMode={isMobileMode}
                 onNavigate={handleSelectTab}
                 onOpenBrandModal={handleOpenBrandModalGuarded}
+                onProducePOs={(poIds) => {
+                  if (!canAccessTab(session.user.role, 'production')) {
+                    notify('Menu Produksi khusus untuk peran Produksi atau Owner.', 'info');
+                    return;
+                  }
+                  if (poIds.length === 0) return;
+                  setPreselectedProductionPoIds(poIds);
+                  setActiveTab('production');
+                }}
               />
             )}
 

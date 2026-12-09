@@ -1831,6 +1831,329 @@ export function summarizePOProductionGroups(
   };
 }
 
+export function formatKloterDateLabel(groupName: unknown): string {
+  const ymd = parseDateFromKloter(groupName);
+  if (!ymd) return '';
+  const [yyyy, mm, dd] = ymd.split('-').map(Number);
+  if (!yyyy || !mm || !dd) return '';
+  const localDate = new Date(yyyy, mm - 1, dd);
+  if (Number.isNaN(localDate.getTime())) return '';
+  return localDate.toLocaleDateString('id-ID', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export interface CookingSchedulePOEntry {
+  id: string;
+  customer: string;
+  phone: string;
+  dueDate: string;
+  status: string;
+  totalPcs: number;
+  producedPcs: number;
+  remainPcs: number;
+  itemsSummary: Array<{
+    productId: string;
+    name: string;
+    orderedQty: number;
+    remainQty: number;
+  }>;
+}
+
+export interface CookingScheduleGroup {
+  groupKey: string;
+  groupName: string;
+  label: string;
+  scheduleDateYmd: string;
+  scheduleDateLabel: string;
+  isUngrouped: boolean;
+  poCount: number;
+  totalPcs: number;
+  producedPcs: number;
+  remainPcs: number;
+  poIds: string[];
+  pos: CookingSchedulePOEntry[];
+  productTotals: Array<{
+    productId: string;
+    name: string;
+    totalQty: number;
+    remainQty: number;
+  }>;
+}
+
+export interface CookingScheduleSummary {
+  groups: CookingScheduleGroup[];
+  totalGroups: number;
+  totalPOs: number;
+  totalPcs: number;
+  totalRemainPcs: number;
+}
+
+export function summarizeCookingSchedule(
+  preorders: PreOrder[],
+  productions: ProductionBatch[]
+): CookingScheduleSummary {
+  const safePreorders = Array.isArray(preorders)
+    ? preorders.filter((p): p is PreOrder => Boolean(p && typeof p === 'object'))
+    : [];
+  const safeProductions = Array.isArray(productions)
+    ? productions.filter((b): b is ProductionBatch => Boolean(b && typeof b === 'object'))
+    : [];
+
+  const allocated = getAllocatedProductionsByPO(safePreorders, safeProductions);
+
+  interface Bucket {
+    groupKey: string;
+    groupName: string;
+    label: string;
+    scheduleDateYmd: string;
+    scheduleDateLabel: string;
+    isUngrouped: boolean;
+    poCount: number;
+    totalPcs: number;
+    producedPcs: number;
+    remainPcs: number;
+    poIds: string[];
+    pos: CookingSchedulePOEntry[];
+    productMap: Map<string, { productId: string; name: string; totalQty: number; remainQty: number }>;
+  }
+
+  const buckets = new Map<string, Bucket>();
+
+  for (const po of safePreorders) {
+    const status = safeText(po.status, 'Menunggu') || 'Menunggu';
+    if (!['Menunggu', 'Diproses'].includes(status)) continue;
+
+    const poId = safeText(po.id, '').trim();
+    if (!poId) continue;
+
+    const cleanGroup = normalizeProductionGroup(po.productionGroup);
+    const isUngrouped = !cleanGroup;
+    const groupKey = isUngrouped ? '__ungrouped__' : cleanGroup.toLowerCase();
+    const label = isUngrouped ? 'Belum Masuk Kloter' : cleanGroup;
+    const kloterYmd = parseDateFromKloter(cleanGroup);
+    const dueDate = safeText(po.dueDate, '').trim();
+
+    let bucket = buckets.get(groupKey);
+    if (!bucket) {
+      bucket = {
+        groupKey,
+        groupName: cleanGroup,
+        label,
+        scheduleDateYmd: kloterYmd || dueDate,
+        scheduleDateLabel: kloterYmd ? formatKloterDateLabel(cleanGroup) : '',
+        isUngrouped,
+        poCount: 0,
+        totalPcs: 0,
+        producedPcs: 0,
+        remainPcs: 0,
+        poIds: [],
+        pos: [],
+        productMap: new Map(),
+      };
+      buckets.set(groupKey, bucket);
+    } else if (!kloterYmd && dueDate && (!bucket.scheduleDateYmd || dueDate < bucket.scheduleDateYmd)) {
+      bucket.scheduleDateYmd = dueDate;
+    }
+
+    const items = sanitizeOrderItems(po.items);
+    const poProduced = allocated[poId] || {};
+    const itemsSummary: CookingSchedulePOEntry['itemsSummary'] = [];
+    let poTotalPcs = 0;
+    let poProducedPcs = 0;
+    let poRemainPcs = 0;
+
+    for (const item of items) {
+      const qty = Number(item.qty) || 0;
+      const done = Math.min(qty, poProduced[item.id] || 0);
+      const remain = Math.max(0, qty - done);
+      poTotalPcs += qty;
+      poProducedPcs += done;
+      poRemainPcs += remain;
+
+      itemsSummary.push({
+        productId: item.id,
+        name: item.name,
+        orderedQty: qty,
+        remainQty: remain,
+      });
+
+      const prodKey = item.id || item.name;
+      const existingProd = bucket.productMap.get(prodKey);
+      if (existingProd) {
+        existingProd.totalQty += qty;
+        existingProd.remainQty += remain;
+      } else {
+        bucket.productMap.set(prodKey, {
+          productId: item.id,
+          name: item.name,
+          totalQty: qty,
+          remainQty: remain,
+        });
+      }
+    }
+
+    bucket.poCount += 1;
+    bucket.totalPcs += poTotalPcs;
+    bucket.producedPcs += poProducedPcs;
+    bucket.remainPcs += poRemainPcs;
+    bucket.poIds.push(poId);
+    bucket.pos.push({
+      id: poId,
+      customer: safeText(po.customer, 'Pelanggan') || 'Pelanggan',
+      phone: safeText(po.phone, ''),
+      dueDate: dueDate || '-',
+      status,
+      totalPcs: poTotalPcs,
+      producedPcs: poProducedPcs,
+      remainPcs: poRemainPcs,
+      itemsSummary,
+    });
+  }
+
+  const groups: CookingScheduleGroup[] = Array.from(buckets.values())
+    .map((b) => ({
+      groupKey: b.groupKey,
+      groupName: b.groupName,
+      label: b.label,
+      scheduleDateYmd: b.scheduleDateYmd,
+      scheduleDateLabel: b.scheduleDateLabel,
+      isUngrouped: b.isUngrouped,
+      poCount: b.poCount,
+      totalPcs: b.totalPcs,
+      producedPcs: b.producedPcs,
+      remainPcs: b.remainPcs,
+      poIds: b.poIds,
+      pos: [...b.pos].sort((a, c) => a.dueDate.localeCompare(c.dueDate) || a.id.localeCompare(c.id)),
+      productTotals: Array.from(b.productMap.values()).sort(
+        (a, c) => c.remainQty - a.remainQty || c.totalQty - a.totalQty
+      ),
+    }))
+    .sort((a, b) => {
+      if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
+      if (a.scheduleDateYmd && b.scheduleDateYmd && a.scheduleDateYmd !== b.scheduleDateYmd) {
+        return a.scheduleDateYmd.localeCompare(b.scheduleDateYmd);
+      }
+      if (a.scheduleDateYmd && !b.scheduleDateYmd) return -1;
+      if (!a.scheduleDateYmd && b.scheduleDateYmd) return 1;
+      return a.label.localeCompare(b.label);
+    });
+
+  return {
+    groups,
+    totalGroups: groups.length,
+    totalPOs: groups.reduce((s, g) => s + g.poCount, 0),
+    totalPcs: groups.reduce((s, g) => s + g.totalPcs, 0),
+    totalRemainPcs: groups.reduce((s, g) => s + g.remainPcs, 0),
+  };
+}
+
+export interface SettlementKloterGroup {
+  groupKey: string;
+  groupName: string;
+  label: string;
+  scheduleDateYmd: string;
+  scheduleDateLabel: string;
+  isUngrouped: boolean;
+  totalPOCount: number;
+  paidPOCount: number;
+  unpaidPOCount: number;
+  totalAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  unpaidPOs: PreOrder[];
+  allPOs: PreOrder[];
+}
+
+export function summarizeSettlementByKloter(preorders: PreOrder[]): SettlementKloterGroup[] {
+  const safePreorders = Array.isArray(preorders)
+    ? preorders.filter((p): p is PreOrder => Boolean(p && typeof p === 'object'))
+    : [];
+
+  const groupsMap = new Map<string, SettlementKloterGroup>();
+
+  for (const po of safePreorders) {
+    if (po.status === 'Dibatalkan') continue;
+
+    const cleanGroup = normalizeProductionGroup(po.productionGroup);
+    const isUngrouped = !cleanGroup;
+    const groupKey = isUngrouped ? '__ungrouped__' : cleanGroup.toLowerCase();
+    const kloterYmd = parseDateFromKloter(cleanGroup);
+    const dueDate = safeText(po.dueDate, '').trim();
+
+    let group = groupsMap.get(groupKey);
+    if (!group) {
+      group = {
+        groupKey,
+        groupName: cleanGroup,
+        label: isUngrouped ? 'Tanpa Kloter' : cleanGroup,
+        scheduleDateYmd: kloterYmd || dueDate,
+        scheduleDateLabel: kloterYmd ? formatKloterDateLabel(cleanGroup) : '',
+        isUngrouped,
+        totalPOCount: 0,
+        paidPOCount: 0,
+        unpaidPOCount: 0,
+        totalAmount: 0,
+        paidAmount: 0,
+        remainingAmount: 0,
+        unpaidPOs: [],
+        allPOs: [],
+      };
+      groupsMap.set(groupKey, group);
+    } else if (!kloterYmd && dueDate && (!group.scheduleDateYmd || dueDate < group.scheduleDateYmd)) {
+      group.scheduleDateYmd = dueDate;
+    }
+
+    const total = Number(po.total) || 0;
+    const paid = Number(po.paidAmount) || 0;
+    const remain = Math.max(0, total - paid);
+
+    group.totalPOCount += 1;
+    group.totalAmount += total;
+    group.paidAmount += paid;
+    group.remainingAmount += remain;
+    group.allPOs.push(po);
+
+    if (remain > 0) {
+      group.unpaidPOCount += 1;
+      group.unpaidPOs.push(po);
+    } else {
+      group.paidPOCount += 1;
+    }
+  }
+
+  return Array.from(groupsMap.values())
+    .map((g) => ({
+      ...g,
+      unpaidPOs: [...g.unpaidPOs].sort((a, b) =>
+        safeText(a.dueDate, '').localeCompare(safeText(b.dueDate, '')) ||
+        safeText(a.id, '').localeCompare(safeText(b.id, ''))
+      ),
+      allPOs: [...g.allPOs].sort((a, b) => {
+        const remA = Math.max(0, (Number(a.total) || 0) - (Number(a.paidAmount) || 0));
+        const remB = Math.max(0, (Number(b.total) || 0) - (Number(b.paidAmount) || 0));
+        if ((remA > 0) !== (remB > 0)) return remA > 0 ? -1 : 1;
+        return (
+          safeText(a.dueDate, '').localeCompare(safeText(b.dueDate, '')) ||
+          safeText(a.id, '').localeCompare(safeText(b.id, ''))
+        );
+      }),
+    }))
+    .sort((a, b) => {
+      if ((a.unpaidPOCount > 0) !== (b.unpaidPOCount > 0)) {
+        return a.unpaidPOCount > 0 ? -1 : 1;
+      }
+      if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
+      if (a.scheduleDateYmd && b.scheduleDateYmd && a.scheduleDateYmd !== b.scheduleDateYmd) {
+        return a.scheduleDateYmd.localeCompare(b.scheduleDateYmd);
+      }
+      return a.label.localeCompare(b.label);
+    });
+}
+
 export function buildCashflowCSV(cashflow: CashflowEntry[]): string {
   const headers = ['ID', 'Tanggal', 'Jenis', 'Kategori', 'Keterangan', 'Nominal'];
   const rows = cashflow.map((c) => [
