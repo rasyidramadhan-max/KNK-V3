@@ -128,6 +128,7 @@ const ACCOUNTS_STORAGE_KEY = 'bakeflow_erp_accounts_v1';
 const GAS_URL_KEY = 'bakeflow_gas_url';
 const GAS_AUTOSYNC_KEY = 'bakeflow_gas_autosync';
 const VIEW_MODE_KEY = 'bakeflow_erp_view_mode';
+const SIDEBAR_COLLAPSED_KEY = 'bakeflow_erp_sidebar_collapsed';
 const RECEIPT_FORMAT_KEY = 'bakeflow_print_format';
 const RECEIPT_TEMPLATE_KEY = 'bakeflow_receipt_template';
 
@@ -285,7 +286,7 @@ function loadInitialState(): AppState {
           date: safeText(s.date, ''),
           customer: safeText(s.customer, 'Pelanggan Umum') || 'Pelanggan Umum',
           customerPhone: safeText(s.customerPhone, ''),
-          payment: safeText(s.payment, 'Tunai') || 'Tunai',
+          payment: safeText(s.payment, 'QRIS') || 'QRIS',
           subtotal,
           discount,
           shippingFee: resolveShippingFee(subtotal, discount, total, s.shippingFee),
@@ -358,10 +359,19 @@ function loadInitialViewMode(): ViewMode {
   return typeof window !== 'undefined' && window.innerWidth < 1024 ? 'mobile' : 'desktop';
 }
 
+function loadInitialSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const [state, setState] = useState<AppState>(loadInitialState);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [viewMode, setViewMode] = useState<ViewMode>(loadInitialViewMode);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(loadInitialSidebarCollapsed);
   const [cart, setCart] = useState<OrderLineItem[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -756,6 +766,18 @@ export default function App() {
     localStorage.setItem(VIEW_MODE_KEY, mode);
     notify(`Tampilan diubah ke Mode ${mode === 'mobile' ? 'Handphone' : 'Desktop'}.`, 'info');
   };
+
+  const handleToggleSidebar = useCallback(() => {
+    setIsSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   // POS Handlers
   const handleAddToCart = (productId: string) => {
@@ -1653,11 +1675,17 @@ export default function App() {
           onPullCloud={() => void handlePullFromCloud()}
           onPushCloud={() => void runPushToCloud()}
           isMobileMode={isMobileMode}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={handleToggleSidebar}
         />
 
         <div
           className={`flex-1 flex flex-col min-w-0 ${
-            isMobileMode ? 'pb-20' : 'lg:pl-64 pb-24 lg:pb-8'
+            isMobileMode
+              ? 'pb-20'
+              : `${
+                  isSidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-64'
+                } pb-24 lg:pb-8 transition-[padding] duration-200`
           }`}
         >
           <Header
@@ -1676,6 +1704,8 @@ export default function App() {
             }}
             onOpenAccounts={() => handleSelectTab('accounts')}
             onLogout={handleLogout}
+            isSidebarCollapsed={isSidebarCollapsed}
+            onToggleSidebar={handleToggleSidebar}
           />
 
           <main className="flex-1 p-3 sm:p-6 space-y-3.5 sm:space-y-5 max-w-7xl w-full mx-auto">
@@ -1696,6 +1726,7 @@ export default function App() {
                   setPreselectedProductionPoIds(poIds);
                   setActiveTab('production');
                 }}
+                onNotify={notify}
               />
             )}
 

@@ -184,19 +184,23 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
         }`}
       >
         <div className="bg-emerald-50 rounded-2xl p-3 sm:p-4 border border-emerald-200">
-          <p className="text-[11px] sm:text-xs font-semibold text-emerald-800">Total Uang Masuk</p>
+          <p className="text-[11px] sm:text-xs font-semibold text-emerald-800">
+            Total Uang Masuk (QRIS)
+          </p>
           <p className="text-base sm:text-xl font-extrabold text-emerald-900 mt-0.5 sm:mt-1 tabular-nums">
             {formatRupiah(totalIn)}
           </p>
         </div>
         <div className="bg-rose-50 rounded-2xl p-3 sm:p-4 border border-rose-200">
-          <p className="text-[11px] sm:text-xs font-semibold text-rose-800">Total Uang Keluar</p>
+          <p className="text-[11px] sm:text-xs font-semibold text-rose-800">
+            Total Uang Keluar (GoPay)
+          </p>
           <p className="text-base sm:text-xl font-extrabold text-rose-900 mt-0.5 sm:mt-1 tabular-nums">
             {formatRupiah(totalOut)}
           </p>
         </div>
         <div className="bg-white rounded-2xl p-3 sm:p-4 border border-stone-200 col-span-2 lg:col-span-1">
-          <p className="text-[11px] sm:text-xs font-semibold text-stone-500">Saldo Kas Bersih</p>
+          <p className="text-[11px] sm:text-xs font-semibold text-stone-500">Saldo Kas GoPay</p>
           <p className="text-base sm:text-xl font-extrabold text-stone-900 mt-0.5 sm:mt-1 tabular-nums">
             {formatRupiah(totalIn - totalOut)}
           </p>
@@ -276,8 +280,8 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                 Bandingkan dengan Data GoPay
               </h3>
               <p className="text-[11px] text-stone-500">
-                Masukkan nominal saldo atau omzet dari akun GoPay Anda untuk cek selisih Rupiah
-                terhadap catatan QRIS / GoPay sistem
+                1 kas aktif di GoPay: semua pemasukan POS &amp; PO via QRIS dan seluruh pengeluaran
+                dipotong langsung dari Saldo GoPay.
               </p>
             </div>
           </div>
@@ -335,33 +339,40 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
           {/* Data Sistem */}
           <div className="rounded-xl bg-stone-50 border border-stone-200/80 p-3 space-y-1.5">
             <p className="text-[11px] font-semibold text-stone-500">
-              Data Sistem (QRIS / GoPay · {periodLabel})
+              {gopayPeriod === 'all'
+                ? 'Saldo GoPay Sistem (Semua)'
+                : `Mutasi Bersih GoPay (${periodLabel})`}
             </p>
             <p className="text-lg sm:text-xl font-extrabold text-stone-900">
               {formatRupiah(gopayComparison.systemTotal)}
             </p>
             <div className="text-[11px] text-stone-500 space-y-0.5 pt-1 border-t border-stone-200/70">
               <div className="flex items-center justify-between gap-2">
-                <span>Kasir POS ({gopayComparison.posCount}x)</span>
-                <span className="font-semibold text-stone-700">
-                  {formatRupiah(gopayComparison.posTotal)}
+                <span>Kasir POS · QRIS ({gopayComparison.posCount}x)</span>
+                <span className="font-semibold text-emerald-700">
+                  +{formatRupiah(gopayComparison.posTotal)}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span>Pre-Order ({gopayComparison.poCount}x)</span>
-                <span className="font-semibold text-stone-700">
-                  {formatRupiah(gopayComparison.poTotal)}
+                <span>Pre-Order · QRIS ({gopayComparison.poCount}x)</span>
+                <span className="font-semibold text-emerald-700">
+                  +{formatRupiah(gopayComparison.poTotal)}
                 </span>
               </div>
-              {gopayComparison.manualCount > 0 && (
+              {gopayComparison.otherInCount > 0 && (
                 <div className="flex items-center justify-between gap-2">
-                  <span>Mutasi Manual ({gopayComparison.manualCount}x)</span>
-                  <span className="font-semibold text-stone-700">
-                    {gopayComparison.manualNetTotal >= 0 ? '' : '-'}
-                    {formatRupiah(Math.abs(gopayComparison.manualNetTotal))}
+                  <span>Pemasukan Lain ({gopayComparison.otherInCount}x)</span>
+                  <span className="font-semibold text-emerald-700">
+                    +{formatRupiah(gopayComparison.otherInTotal)}
                   </span>
                 </div>
               )}
+              <div className="flex items-center justify-between gap-2">
+                <span>Pengeluaran Saldo GoPay ({gopayComparison.expenseCount}x)</span>
+                <span className="font-semibold text-rose-600">
+                  -{formatRupiah(gopayComparison.expenseTotal)}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -494,7 +505,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
               className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 text-[11px] font-semibold text-stone-700 inline-flex items-center gap-1"
             >
               <span>
-                Rincian Transaksi QRIS / GoPay ({gopayComparison.transactions.length})
+                Rincian Mutasi Saldo GoPay ({gopayComparison.transactions.length})
               </span>
               {showGopayTx ? (
                 <ChevronUp className="w-3.5 h-3.5" />
@@ -524,7 +535,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
           <div className="rounded-xl border border-stone-200/80 divide-y divide-stone-100 max-h-60 overflow-y-auto tabular-nums">
             {gopayComparison.transactions.length === 0 ? (
               <p className="py-5 text-center text-xs text-stone-400">
-                Belum ada transaksi QRIS / GoPay pada periode ini.
+                Belum ada mutasi Saldo GoPay pada periode ini.
               </p>
             ) : (
               gopayComparison.transactions.map((tx) => (

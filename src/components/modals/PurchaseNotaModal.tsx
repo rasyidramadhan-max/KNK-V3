@@ -285,7 +285,7 @@ export const PurchaseNotaModal: React.FC<PurchaseNotaModalProps> = ({
                 onChange={(e) => setRecordCashflow(e.target.checked)}
                 className="rounded text-bakery-600"
               />
-              Catat otomatis sebagai Uang Keluar di Arus Kas
+              Catat otomatis sebagai Uang Keluar dari Saldo GoPay (Arus Kas)
             </label>
           </div>
 

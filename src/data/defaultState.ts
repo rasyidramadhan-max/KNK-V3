@@ -182,7 +182,7 @@ export function getDefaultState(): AppState {
           { id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 10 },
           { id: 'PRD-03', name: 'Cinnamon Roll Cream Cheese', price: 25000, qty: 6 },
         ],
-        payments: [{ date: yesterday, amount: 150000, method: 'Transfer', type: 'DP Awal' }],
+        payments: [{ date: yesterday, amount: 150000, method: 'QRIS', type: 'DP Awal' }],
       },
       {
         id: 'PO-202602',
@@ -241,7 +241,7 @@ export function getDefaultState(): AppState {
         date: yesterday,
         type: 'masuk',
         category: 'DP Pre-Order',
-        note: 'DP Pre-Order #PO-202601 (Ibu Melati - Transfer)',
+        note: 'DP Pre-Order #PO-202601 (Ibu Melati - QRIS)',
         amount: 150000,
       },
       {
@@ -339,7 +339,7 @@ export function getDefaultState(): AppState {
             { id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 10 },
             { id: 'PRD-03', name: 'Cinnamon Roll Cream Cheese', price: 25000, qty: 6 },
           ],
-          payments: [{ date: yesterday, amount: 150000, method: 'Transfer', type: 'DP Awal' }],
+          payments: [{ date: yesterday, amount: 150000, method: 'QRIS', type: 'DP Awal' }],
         },
         {
           id: 'PO-202602',

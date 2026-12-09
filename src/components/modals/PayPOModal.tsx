@@ -11,14 +11,14 @@ interface PayPOModalProps {
 
 export const PayPOModal: React.FC<PayPOModalProps> = ({ po, onClose, onSubmit }) => {
   const [amount, setAmount] = useState('');
-  const [method, setMethod] = useState<PaymentMethod>('Transfer');
+  const [method, setMethod] = useState<PaymentMethod>('QRIS');
 
   const remaining = po ? Math.max(0, Number(po.total) - Number(po.paidAmount)) : 0;
 
   useEffect(() => {
     if (po) {
       setAmount(String(remaining));
-      setMethod('Transfer');
+      setMethod('QRIS');
     }
   }, [po, remaining]);
 
@@ -87,12 +87,13 @@ export const PayPOModal: React.FC<PayPOModalProps> = ({ po, onClose, onSubmit })
               id="pay-po-method"
               value={method}
               onChange={(e) => setMethod(e.target.value as PaymentMethod)}
-              className="w-full px-3.5 py-2 rounded-xl border border-stone-200 bg-white text-xs"
+              className="w-full px-3.5 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs font-semibold text-stone-800"
             >
-              <option value="Transfer">Transfer</option>
-              <option value="QRIS">QRIS</option>
-              <option value="Tunai">Tunai</option>
+              <option value="QRIS">QRIS — Masuk Saldo GoPay</option>
             </select>
+            <p className="text-[10px] text-stone-500 mt-1">
+              Semua pelunasan &amp; cicilan PO masuk ke 1 kas Saldo GoPay via QRIS.
+            </p>
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-stone-100">

@@ -74,7 +74,7 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
   const [discount, setDiscount] = useState('0');
   const [shippingFee, setShippingFee] = useState('0');
   const [dp, setDp] = useState('0');
-  const [dpMethod, setDpMethod] = useState<PaymentMethod>('Transfer');
+  const [dpMethod, setDpMethod] = useState<PaymentMethod>('QRIS');
   const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
   const [editingPriceValue, setEditingPriceValue] = useState('');
 
@@ -93,13 +93,6 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
               (Number(editingPO.total) || 0) -
                 Math.max(0, (Number(editingPO.subtotal) || 0) - (Number(editingPO.discount) || 0))
             );
-      const paymentHistory = normalizePOPayments(editingPO.payments);
-      const lastPaymentMethod = paymentHistory[paymentHistory.length - 1]?.method;
-      const initialMethod: PaymentMethod =
-        lastPaymentMethod === 'Tunai' || lastPaymentMethod === 'QRIS' || lastPaymentMethod === 'Transfer'
-          ? lastPaymentMethod
-          : 'Transfer';
-
       const tomorrowStr = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
       const rawDue = safeText(editingPO.dueDate, '');
       const validDue = /^\d{4}-\d{2}-\d{2}/.test(rawDue) ? rawDue.slice(0, 10) : tomorrowStr;
@@ -113,7 +106,7 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
       setDiscount(String(Number(editingPO.discount) || 0));
       setShippingFee(String(inferredOngkir));
       setDp(String(Number(editingPO.paidAmount) || 0));
-      setDpMethod(initialMethod);
+      setDpMethod('QRIS');
     } else {
       const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
       setCustomer('');
@@ -125,7 +118,7 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
       setDiscount('0');
       setShippingFee('0');
       setDp('0');
-      setDpMethod('Transfer');
+      setDpMethod('QRIS');
     }
   }, [isOpen, editingPO]);
 
@@ -777,11 +770,9 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
                         id="po-dp-method"
                         value={dpMethod}
                         onChange={(e) => setDpMethod(e.target.value as PaymentMethod)}
-                        className="w-full px-2.5 py-2 rounded-xl border border-stone-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                        className="w-full px-2.5 py-2 rounded-xl border border-stone-200 bg-stone-50 text-xs font-semibold text-stone-800 focus:outline-none focus:ring-2 focus:ring-bakery-500"
                       >
-                        <option value="Transfer">Transfer</option>
-                        <option value="QRIS">QRIS</option>
-                        <option value="Tunai">Tunai</option>
+                        <option value="QRIS">QRIS (Saldo GoPay)</option>
                       </select>
                     </div>
                   </div>

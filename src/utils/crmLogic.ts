@@ -303,10 +303,10 @@ export function deriveCustomerSummaries(
       const paymentHistory = Array.isArray(po.payments) ? po.payments : [];
       const lastMethod =
         paymentHistory.length > 0
-          ? asStr(paymentHistory[paymentHistory.length - 1]?.method, 'Transfer')
+          ? asStr(paymentHistory[paymentHistory.length - 1]?.method, 'QRIS')
           : paid >= total && total > 0
             ? 'Lunas'
-            : 'DP / Transfer';
+            : 'DP / QRIS';
       orders.push({
         kind: 'po',
         id: asStr(po.id, '-'),
@@ -338,7 +338,7 @@ export function deriveCustomerSummaries(
         paidAmount: total,
         remaining: 0,
         status: 'Lunas (POS)',
-        paymentMethod: asStr(sale.payment, 'Tunai'),
+        paymentMethod: asStr(sale.payment, 'QRIS'),
         items: Array.isArray(sale.items) ? sale.items : [],
         sale,
       });
@@ -495,7 +495,7 @@ export function buildSaleWhatsAppMessage(
   lines.push('');
   lines.push(`• No. Struk: *${asStr(sale.id, '-')}*`);
   lines.push(`• Tanggal: ${formatShortDateIndo(sale.date)}`);
-  lines.push(`• Pembayaran: ${asStr(sale.payment, 'Tunai')} (LUNAS)`);
+  lines.push(`• Pembayaran: ${asStr(sale.payment, 'QRIS')} (LUNAS)`);
 
   if (items.length > 0) {
     lines.push('');

@@ -1,5 +1,5 @@
 import React from 'react';
-import { LogOut, Monitor, Plus, Smartphone, User } from 'lucide-react';
+import { LogOut, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Smartphone, User } from 'lucide-react';
 import type { BrandConfig, TabId, UserAccountPublic, ViewMode } from '../../types/erp';
 import { getBrandFallbackLogo } from '../../utils/format';
 import { PWAInstallButton } from '../common/PWAInstallButton';
@@ -71,6 +71,8 @@ interface HeaderProps {
   onOpenPOModal: () => void;
   onOpenAccounts: () => void;
   onLogout: () => void;
+  isSidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -85,6 +87,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenPOModal,
   onOpenAccounts,
   onLogout,
+  isSidebarCollapsed = false,
+  onToggleSidebar,
 }) => {
   const isMobileMode = viewMode === 'mobile';
   const meta = PAGE_META[activeTab];
@@ -93,6 +97,22 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-stone-200 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2.5">
       <div className="flex items-center gap-2 min-w-0">
+        {!isMobileMode && onToggleSidebar && (
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            aria-label={isSidebarCollapsed ? 'Perluas sidebar' : 'Minimize sidebar'}
+            aria-expanded={!isSidebarCollapsed}
+            title={isSidebarCollapsed ? 'Perluas sidebar' : 'Minimize sidebar'}
+            className="hidden lg:inline-flex items-center justify-center w-9 h-9 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-stone-600 hover:text-stone-900 transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bakery-500"
+          >
+            {isSidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+        )}
         {canEditBrand ? (
           <button
             type="button"

@@ -12,6 +12,8 @@ import {
   buildAssetsCSV,
   buildBackupFilename,
   buildCashflowCSV,
+  buildCookingScheduleWhatsAppMessage,
+  buildWhatsAppTextShareUrl,
   calculateBOMCost,
   calculateCartTotals,
   calculatePOTotals,
@@ -574,7 +576,7 @@ test('safeParseArray, normalizePOPayments, sanitizePreOrderRecord, and formatDat
   );
   assert.equal(normalizedPayments.length, 1);
   assert.equal(normalizedPayments[0].amount, 25000);
-  assert.equal(normalizedPayments[0].method, 'Transfer');
+  assert.equal(normalizedPayments[0].method, 'QRIS');
   assert.equal(normalizedPayments[0].type, 'Pembayaran');
   assert.equal(normalizedPayments[0].date, '2026-12-01T08:00:00.000Z');
 
@@ -887,7 +889,7 @@ test('sanitizeAppState and parseBackupPayload preserve ingredient images and fal
   assert.equal(sanitizedWithoutImg.ingredients[0].image, '');
 });
 
-test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual GoPay cashflow without double counting, and calculates Rupiah difference', () => {
+test('computeGopayComparison routes all non-cancelled POS/PO QRIS inflows and deducts all expenses from single GoPay balance without double counting', () => {
   const base = createFixtureState();
   const state: AppState = {
     ...base,
@@ -906,7 +908,7 @@ test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual 
         id: 'INV-202',
         date: '2026-12-08T09:00:00',
         customer: 'Ani',
-        payment: 'Tunai',
+        payment: 'QRIS',
         subtotal: 50000,
         discount: 0,
         total: 50000,
@@ -956,7 +958,7 @@ test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual 
       },
     ],
     cashflow: [
-      // Auto-generated entries should NOT be double counted
+      // Auto-generated POS/PO/PO-correction entries should NOT be double counted
       {
         id: 'CF-AUTO-1',
         date: '2026-12-08T08:00:00',
@@ -967,15 +969,55 @@ test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual 
       },
       {
         id: 'CF-AUTO-2',
+        date: '2026-12-08T09:00:00',
+        type: 'masuk',
+        category: 'Penjualan POS',
+        note: 'Penjualan #INV-202 (Ani - QRIS)',
+        amount: 50000,
+      },
+      {
+        id: 'CF-AUTO-3',
+        date: '2026-11-25T10:00:00',
+        type: 'masuk',
+        category: 'Penjualan POS',
+        note: 'Penjualan #INV-203 (Siti - GoPay)',
+        amount: 120000,
+      },
+      {
+        id: 'CF-AUTO-4',
         date: '2026-12-08T07:00:00',
         type: 'masuk',
         category: 'Pelunasan Pre-Order',
         note: 'Lunas Pre-Order #PO-201 (PT Maju - QRIS)',
         amount: 430000,
       },
-      // Manual withdrawal from GoPay should deduct from GoPay balance
       {
-        id: 'CF-MAN-1',
+        id: 'CF-AUTO-CORR',
+        date: '2026-12-08T07:05:00',
+        type: 'keluar',
+        category: 'Koreksi Pembayaran PO',
+        note: 'Penyesuaian Edit PO #PO-999 (Test - QRIS)',
+        amount: 99999,
+      },
+      // Manual inflow + All expense types (Belanja Bahan Baku & Biaya MDR GoPay)
+      {
+        id: 'CF-IN-1',
+        date: '2026-12-08T06:30:00',
+        type: 'masuk',
+        category: 'Setoran Modal',
+        note: 'Top up modal awal GoPay',
+        amount: 100000,
+      },
+      {
+        id: 'CF-EXP-1',
+        date: '2026-12-08T10:00:00',
+        type: 'keluar',
+        category: 'Belanja Bahan Baku',
+        note: 'Nota #NOTA-202601 (TBK Sumber Sari)',
+        amount: 200000,
+      },
+      {
+        id: 'CF-EXP-2',
         date: '2026-12-08T11:00:00',
         type: 'keluar',
         category: 'Biaya MDR GoPay',
@@ -985,7 +1027,7 @@ test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual 
     ],
   };
 
-  // All time: POS (93k + 120k = 213k) + PO (430k) + Manual (-3k) = 640k
+  // All time: POS (93k + 50k + 120k = 263k) + PO (430k) + Other In (100k) - Expenses (200k + 3k = 203k) = 590k
   const emptyRes = computeGopayComparison({
     sales: state.sales,
     preorders: state.preorders,
@@ -993,24 +1035,43 @@ test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual 
     gopayInput: null,
     period: 'all',
   });
-  assert.equal(emptyRes.posTotal, 213000);
+  assert.equal(emptyRes.posTotal, 263000);
   assert.equal(emptyRes.poTotal, 430000);
-  assert.equal(emptyRes.manualNetTotal, -3000);
-  assert.equal(emptyRes.systemTotal, 640000);
+  assert.equal(emptyRes.otherInTotal, 100000);
+  assert.equal(emptyRes.expenseTotal, 203000);
+  assert.equal(emptyRes.manualNetTotal, -103000);
+  assert.equal(emptyRes.systemTotal, 590000);
   assert.equal(emptyRes.status, 'empty');
   assert.equal(emptyRes.difference, null);
 
-  // Today only (2026-12-08): POS 93k + PO 430k - 3k = 520k
+  // Parity check: when all POs are active and cashflow entries match, systemTotal equals dashboard netCash
+  const balancedState: AppState = {
+    ...state,
+    preorders: state.preorders.filter((p) => p.status !== 'Dibatalkan'),
+    cashflow: state.cashflow.filter((c) => c.id !== 'CF-AUTO-CORR'),
+  };
+  assert.equal(
+    computeGopayComparison({
+      sales: balancedState.sales,
+      preorders: balancedState.preorders,
+      cashflow: balancedState.cashflow,
+      gopayInput: null,
+      period: 'all',
+    }).systemTotal,
+    computeDashboardMetrics(balancedState).netCash
+  );
+
+  // Today only (2026-12-08): POS (93k + 50k = 143k) + PO (430k) + In (100k) - Out (203k) = 470k
   const refDate = new Date(2026, 11, 8, 15, 0, 0);
   const matched = computeGopayComparison({
     sales: state.sales,
     preorders: state.preorders,
     cashflow: state.cashflow,
-    gopayInput: 520000,
+    gopayInput: 470000,
     period: 'today',
     referenceDate: refDate,
   });
-  assert.equal(matched.systemTotal, 520000);
+  assert.equal(matched.systemTotal, 470000);
   assert.equal(matched.difference, 0);
   assert.equal(matched.status, 'matched');
 
@@ -1019,7 +1080,7 @@ test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual 
     sales: state.sales,
     preorders: state.preorders,
     cashflow: state.cashflow,
-    gopayInput: 535000,
+    gopayInput: 485000,
     period: 'today',
     referenceDate: refDate,
   });
@@ -1032,7 +1093,7 @@ test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual 
     sales: state.sales,
     preorders: state.preorders,
     cashflow: state.cashflow,
-    gopayInput: 500000,
+    gopayInput: 450000,
     period: 'today',
     referenceDate: refDate,
   });
@@ -1235,6 +1296,33 @@ test('summarizeCookingSchedule groups active POs chronologically by kloter with 
   assert.equal(schedule.groups[2].isUngrouped, true);
   assert.equal(schedule.groups[2].label, 'Belum Masuk Kloter');
   assert.equal(schedule.groups[2].pos[0].id, 'PO-203');
+
+  // Full WA message includes all kloters, product summary, and PO customer entries
+  const fullWaMsg = buildCookingScheduleWhatsAppMessage({
+    schedule,
+    brandName: 'Kin & Krust',
+  });
+  assert.ok(fullWaMsg.includes('*JADWAL MASAK & DAFTAR PO — Kin & Krust*'));
+  assert.ok(fullWaMsg.includes('*KLO-120926*'));
+  assert.ok(fullWaMsg.includes('Pak Budi'));
+  assert.ok(fullWaMsg.includes('*KLO-121526*'));
+  assert.ok(fullWaMsg.includes('Ibu Melati'));
+  assert.ok(fullWaMsg.includes('Kafe Senja'));
+
+  // Single kloter WA message isolates only targetGroupKey
+  const singleWaMsg = buildCookingScheduleWhatsAppMessage({
+    schedule,
+    brandName: 'Kin & Krust',
+    targetGroupKey: 'klo-121526',
+  });
+  assert.ok(singleWaMsg.includes('*KLO-121526*'));
+  assert.ok(singleWaMsg.includes('Ibu Melati'));
+  assert.ok(!singleWaMsg.includes('Pak Budi'));
+
+  const waUrl = buildWhatsAppTextShareUrl(singleWaMsg);
+  assert.ok(waUrl.startsWith('https://wa.me/?text='));
+  assert.ok(decodeURIComponent(waUrl.split('?text=')[1]).includes('Ibu Melati'));
+  assert.equal(buildWhatsAppTextShareUrl('   '), '');
 });
 
 test('summarizeSettlementByKloter groups active POs by kloter with totals, paid counts, and remaining receivables', () => {

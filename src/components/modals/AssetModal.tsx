@@ -223,7 +223,7 @@ export const AssetModal: React.FC<AssetModalProps> = ({
                 onChange={(e) => setRecordCashflow(e.target.checked)}
                 className="rounded text-bakery-600"
               />
-              Catat pembelian aset sebagai Uang Keluar di Arus Kas
+              Catat pembelian aset sebagai Uang Keluar dari Saldo GoPay (Arus Kas)
             </label>
           )}
 

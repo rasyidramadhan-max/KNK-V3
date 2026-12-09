@@ -85,8 +85,8 @@ export const CashflowModal: React.FC<CashflowModalProps> = ({ isOpen, onClose, o
                 onChange={(e) => setType(e.target.value as CashflowType)}
                 className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white text-xs"
               >
-                <option value="keluar">Uang Keluar</option>
-                <option value="masuk">Uang Masuk</option>
+                <option value="keluar">Uang Keluar (Saldo GoPay)</option>
+                <option value="masuk">Uang Masuk (Saldo GoPay)</option>
               </select>
             </div>
             <div>

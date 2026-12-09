@@ -1,8 +1,13 @@
-import React from 'react';
-import { Flame } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Copy, Eye, EyeOff, Flame, MessageCircle } from 'lucide-react';
 import type { AppState, TabId, UserRole } from '../../types/erp';
 import { canAccessTab } from '../../utils/authLogic';
-import { computeDashboardMetrics, summarizeCookingSchedule } from '../../utils/erpLogic';
+import {
+  buildCookingScheduleWhatsAppMessage,
+  buildWhatsAppTextShareUrl,
+  computeDashboardMetrics,
+  summarizeCookingSchedule,
+} from '../../utils/erpLogic';
 import { formatRupiah } from '../../utils/format';
 
 interface DashboardViewProps {
@@ -12,6 +17,7 @@ interface DashboardViewProps {
   onNavigate: (tab: TabId) => void;
   onOpenBrandModal: () => void;
   onProducePOs?: (poIds: string[]) => void;
+  onNotify?: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -21,9 +27,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onOpenBrandModal,
   onProducePOs,
+  onNotify,
 }) => {
+  const [showScheduleText, setShowScheduleText] = useState(false);
   const metrics = computeDashboardMetrics(state);
-  const cookingSchedule = summarizeCookingSchedule(state.preorders, state.productions);
+  const cookingSchedule = useMemo(
+    () => summarizeCookingSchedule(state.preorders, state.productions),
+    [state.preorders, state.productions]
+  );
+  const fullScheduleWaText = useMemo(
+    () =>
+      buildCookingScheduleWhatsAppMessage({
+        schedule: cookingSchedule,
+        brandName: state.brand.name,
+      }),
+    [cookingSchedule, state.brand.name]
+  );
+  const fullScheduleWaUrl = useMemo(
+    () => buildWhatsAppTextShareUrl(fullScheduleWaText),
+    [fullScheduleWaText]
+  );
+
+  const handleCopyScheduleText = (text: string, label: string) => {
+    if (!navigator.clipboard?.writeText) {
+      onNotify?.('Clipboard tidak tersedia di browser ini.', 'error');
+      return;
+    }
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => onNotify?.(`Teks WA ${label} disalin ke clipboard!`, 'success'))
+      .catch(() => onNotify?.('Gagal menyalin teks ke clipboard.', 'error'));
+  };
+
   const recentCashflow = state.cashflow.slice(0, 6);
   const canEditBrand = userRole === 'admin';
   const canCashflow = canAccessTab(userRole, 'cashflow');
@@ -60,32 +95,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         }`}
       >
         <div className="bg-white rounded-2xl p-3 sm:p-4 border border-stone-200/80">
-          <p className="text-[11px] sm:text-xs font-semibold text-stone-500">Uang Masuk</p>
+          <p className="text-[11px] sm:text-xs font-semibold text-stone-500">Uang Masuk (QRIS)</p>
           <p className="text-base sm:text-2xl font-extrabold text-emerald-700 mt-0.5 sm:mt-1 tabular-nums">
             {formatRupiah(metrics.cashIn)}
           </p>
           <p className="text-[10px] sm:text-[11px] text-stone-400 mt-0.5 truncate">
-            POS, DP & Pelunasan PO
+            POS, DP &amp; Pelunasan PO via QRIS
           </p>
         </div>
 
         <div className="bg-white rounded-2xl p-3 sm:p-4 border border-stone-200/80">
-          <p className="text-[11px] sm:text-xs font-semibold text-stone-500">Uang Keluar</p>
+          <p className="text-[11px] sm:text-xs font-semibold text-stone-500">Uang Keluar (GoPay)</p>
           <p className="text-base sm:text-2xl font-extrabold text-rose-600 mt-0.5 sm:mt-1 tabular-nums">
             {formatRupiah(metrics.cashOut)}
           </p>
           <p className="text-[10px] sm:text-[11px] text-stone-400 mt-0.5 truncate">
-            Nota Bahan, Aset & Biaya
+            Nota Bahan, Aset &amp; Biaya dari GoPay
           </p>
         </div>
 
         <div className="bg-white rounded-2xl p-3 sm:p-4 border border-stone-200/80">
-          <p className="text-[11px] sm:text-xs font-semibold text-stone-500">Saldo Kas Bersih</p>
+          <p className="text-[11px] sm:text-xs font-semibold text-stone-500">Saldo Kas GoPay</p>
           <p className="text-base sm:text-2xl font-extrabold text-stone-900 mt-0.5 sm:mt-1 tabular-nums">
             {formatRupiah(metrics.netCash)}
           </p>
           <p className="text-[10px] sm:text-[11px] text-stone-400 mt-0.5 truncate">
-            Akumulasi kas saat ini
+            1 kas aktif (QRIS − Pengeluaran)
           </p>
         </div>
 
@@ -148,12 +183,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 : 'Belum ada jadwal masak PO aktif saat ini'}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 max-w-full">
+            {cookingSchedule.groups.length > 0 && (
+              <>
+                <a
+                  href={fullScheduleWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Share semua jadwal masak via WhatsApp"
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Share WA</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyScheduleText(fullScheduleWaText, 'jadwal masak & daftar PO')
+                  }
+                  aria-label="Salin teks semua jadwal masak"
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Salin Teks</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowScheduleText((prev) => !prev)}
+                  aria-expanded={showScheduleText}
+                  className="px-2.5 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition"
+                >
+                  {showScheduleText ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                  <span>{showScheduleText ? 'Tutup Teks' : 'Preview Teks'}</span>
+                </button>
+              </>
+            )}
             {canPreOrder && (
               <button
                 type="button"
                 onClick={() => onNavigate('preorder')}
-                className="text-xs font-semibold text-bakery-700 hover:underline whitespace-nowrap"
+                className="px-2 py-1.5 text-xs font-semibold text-bakery-700 hover:underline whitespace-nowrap"
               >
                 Kelola PO
               </button>
@@ -162,13 +235,47 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('production')}
-                className="px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-[11px] font-semibold text-stone-700 transition whitespace-nowrap"
+                className="px-2.5 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-[11px] font-semibold text-stone-700 transition whitespace-nowrap"
               >
                 Buka Produksi
               </button>
             )}
           </div>
         </div>
+
+        {showScheduleText && cookingSchedule.groups.length > 0 && (
+          <div className="px-4 sm:px-5 py-3 bg-emerald-50/50 border-b border-emerald-200/70 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-bold text-emerald-900">
+                Pratinjau Format Teks WhatsApp (Siap Kirim / Salin)
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyScheduleText(fullScheduleWaText, 'jadwal masak & daftar PO')
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-white border border-emerald-200 hover:bg-emerald-50 text-emerald-800 text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>Salin</span>
+                </button>
+                <a
+                  href={fullScheduleWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <MessageCircle className="w-3 h-3" />
+                  <span>Buka WhatsApp</span>
+                </a>
+              </div>
+            </div>
+            <pre className="p-3 rounded-xl bg-white border border-stone-200 text-[11px] leading-relaxed text-stone-800 whitespace-pre-wrap font-sans max-h-64 overflow-y-auto tabular-nums">
+              {fullScheduleWaText}
+            </pre>
+          </div>
+        )}
 
         {cookingSchedule.groups.length === 0 ? (
           <div className="p-5 text-center space-y-2">
@@ -187,7 +294,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-stone-100">
-            {cookingSchedule.groups.map((group) => (
+            {cookingSchedule.groups.map((group) => {
+              const groupWaText = buildCookingScheduleWhatsAppMessage({
+                schedule: cookingSchedule,
+                brandName: state.brand.name,
+                targetGroupKey: group.groupKey,
+              });
+              const groupWaUrl = buildWhatsAppTextShareUrl(groupWaText);
+              return (
               <div key={group.groupKey} className="p-4 sm:p-5 space-y-2.5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -236,18 +350,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     )}
                   </div>
 
-                  {canProduction && (
+                  <div className="flex flex-wrap items-center gap-1.5 max-w-full">
+                    <a
+                      href={groupWaUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Share WA ${group.label}`}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Share WA</span>
+                    </a>
                     <button
                       type="button"
-                      onClick={() =>
-                        onProducePOs ? onProducePOs(group.poIds) : onNavigate('production')
-                      }
-                      className="px-3 py-1.5 rounded-xl bg-bakery-600 hover:bg-bakery-700 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                      onClick={() => handleCopyScheduleText(groupWaText, group.label)}
+                      aria-label={`Salin teks ${group.label}`}
+                      className="px-2.5 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition"
                     >
-                      <Flame className="w-3.5 h-3.5" />
-                      <span>Masak Kloter ({group.poCount})</span>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin</span>
                     </button>
-                  )}
+                    {canProduction && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onProducePOs ? onProducePOs(group.poIds) : onNavigate('production')
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-bakery-600 hover:bg-bakery-700 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                      >
+                        <Flame className="w-3.5 h-3.5" />
+                        <span>Masak Kloter ({group.poCount})</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Daftar PO dan Pelanggan dalam Kloter */}
@@ -297,7 +432,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ))}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

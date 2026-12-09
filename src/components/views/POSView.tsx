@@ -57,7 +57,7 @@ export const POSView: React.FC<POSViewProps> = ({
   const [customerPhone, setCustomerPhone] = useState('');
   const [discount, setDiscount] = useState('0');
   const [shippingFee, setShippingFee] = useState('0');
-  const [payment, setPayment] = useState<PaymentMethod>('Tunai');
+  const [payment, setPayment] = useState<PaymentMethod>('QRIS');
   const [cashReceived, setCashReceived] = useState('');
   const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
   const [editingPriceValue, setEditingPriceValue] = useState('');
@@ -424,12 +424,13 @@ export const POSView: React.FC<POSViewProps> = ({
                 id="pos-payment"
                 value={payment}
                 onChange={(e) => setPayment(e.target.value as PaymentMethod)}
-                className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs font-semibold bg-stone-50 text-stone-800 focus:outline-none focus:ring-2 focus:ring-bakery-500"
               >
-                <option value="Tunai">Tunai</option>
-                <option value="QRIS">QRIS</option>
-                <option value="Transfer">Transfer</option>
+                <option value="QRIS">QRIS — Masuk Saldo GoPay</option>
               </select>
+              <p className="text-[10px] text-stone-500 mt-1">
+                Semua transaksi dicatat via QRIS ke 1 kas Saldo GoPay.
+              </p>
             </div>
 
             {payment === 'Tunai' && (
