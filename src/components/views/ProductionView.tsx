@@ -4,7 +4,7 @@ import type { Ingredient, MaterialUsed, PreOrder, Product, ProductionBatch } fro
 import {
   aggregateMultiplePOItems,
   calculateBOMCost,
-  extractProductionGroupNames,
+  formatKloterFromDate,
   getPOProductionProgress,
   normalizeProductionGroup,
   previewProductionMaterials,
@@ -69,12 +69,13 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
     [productions]
   );
 
+  const todayYmd = new Date().toISOString().slice(0, 10);
   const [selectedPoIds, setSelectedPoIds] = useState<string[]>([]);
   const [selectedProductId, setSelectedProductId] = useState(safeProducts[0]?.id || '');
   const [qty, setQty] = useState('10');
   const [note, setNote] = useState('');
   const [autoUpdatePOStatus, setAutoUpdatePOStatus] = useState(true);
-  const [quickGroupInput, setQuickGroupInput] = useState('');
+  const [quickGroupDate, setQuickGroupDate] = useState(todayYmd);
 
   const activePOs = useMemo(
     () => safePreorders.filter((p) => ['Menunggu', 'Diproses'].includes(safeText(p.status, ''))),
@@ -86,16 +87,7 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
     [activePOs, safeProductions, safePreorders]
   );
 
-  const groupPresets = useMemo(() => {
-    const existing = extractProductionGroupNames(safePreorders);
-    const merged = [...existing];
-    for (const preset of ['Kloter Pagi', 'Kloter Siang', 'Kloter Sore']) {
-      if (!merged.some((g) => g.toLowerCase() === preset.toLowerCase())) {
-        merged.push(preset);
-      }
-    }
-    return merged;
-  }, [safePreorders]);
+  const quickKloterPreview = formatKloterFromDate(quickGroupDate);
 
   useEffect(() => {
     if (Array.isArray(preselectedPoIds) && preselectedPoIds.length > 0) {
@@ -385,34 +377,29 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
 
               {selectedPOs.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[11px] font-semibold text-bakery-900">
+                    Tanggal Kloter:
+                  </span>
                   <input
-                    type="text"
-                    list="prod-quick-group-options"
-                    aria-label="Kelompokkan PO terpilih ke kloter"
-                    value={quickGroupInput}
-                    onChange={(e) => setQuickGroupInput(e.target.value)}
-                    placeholder="Simpan pilihan ini ke kloter (misal: Kloter Sore)..."
-                    className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg border border-bakery-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                    type="date"
+                    aria-label="Tanggal kloter PO terpilih"
+                    value={quickGroupDate}
+                    onChange={(e) => setQuickGroupDate(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg border border-bakery-200 bg-white text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-bakery-500"
                   />
-                  <datalist id="prod-quick-group-options">
-                    {groupPresets.map((g) => (
-                      <option key={g} value={g} />
-                    ))}
-                  </datalist>
                   <button
                     type="button"
                     onClick={() => {
-                      const clean = normalizeProductionGroup(quickGroupInput);
+                      const clean = formatKloterFromDate(quickGroupDate);
                       if (!clean) {
-                        onNotify('Isi nama kloter terlebih dahulu.', 'error');
+                        onNotify('Pilih tanggal kloter terlebih dahulu.', 'error');
                         return;
                       }
                       onAssignGroup(selectedPoIds, clean);
-                      setQuickGroupInput('');
                     }}
-                    className="px-2.5 py-1.5 rounded-lg bg-white border border-bakery-300 hover:bg-bakery-100 text-bakery-900 text-xs font-bold whitespace-nowrap shrink-0"
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-bakery-300 hover:bg-bakery-100 text-bakery-900 text-xs font-bold whitespace-nowrap shrink-0 tabular-nums"
                   >
-                    Simpan Kloter ({selectedPOs.length})
+                    Simpan {quickKloterPreview || 'Kloter'} ({selectedPOs.length})
                   </button>
                 </div>
               )}

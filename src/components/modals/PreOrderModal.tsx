@@ -12,8 +12,10 @@ import { deriveCustomerSummaries } from '../../utils/crmLogic';
 import {
   calculatePOTotals,
   extractProductionGroupNames,
+  formatKloterFromDate,
   normalizePOPayments,
   normalizeProductionGroup,
+  parseDateFromKloter,
   safeText,
   sanitizeOrderItems,
 } from '../../utils/erpLogic';
@@ -158,16 +160,17 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
     [customers, sales, preorders]
   );
 
-  const groupSuggestions = useMemo(() => {
-    const existing = extractProductionGroupNames(preorders);
-    const merged = [...existing];
-    for (const preset of ['Kloter Pagi', 'Kloter Siang', 'Kloter Sore']) {
-      if (!merged.some((g) => g.toLowerCase() === preset.toLowerCase())) {
-        merged.push(preset);
-      }
-    }
-    return merged.slice(0, 6);
-  }, [preorders]);
+  const todayYmd = new Date().toISOString().slice(0, 10);
+  const existingGroupCodes = useMemo(
+    () => extractProductionGroupNames(preorders).slice(0, 4),
+    [preorders]
+  );
+  const kloterDateValue = useMemo(
+    () => parseDateFromKloter(productionGroup),
+    [productionGroup]
+  );
+  const dueDateKloterCode = formatKloterFromDate(dueDate);
+  const todayKloterCode = formatKloterFromDate(todayYmd);
 
   if (!isOpen) return null;
 
@@ -638,10 +641,10 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-1">
                       <label
-                        htmlFor="po-production-group"
+                        htmlFor="po-production-group-date"
                         className="block text-stone-500 font-semibold"
                       >
-                        Kloter / Grup Produksi (Opsional)
+                        Kloter Produksi — Pilih Tanggal (Opsional)
                       </label>
                       {productionGroup && (
                         <button
@@ -653,17 +656,56 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
                         </button>
                       )}
                     </div>
-                    <input
-                      id="po-production-group"
-                      type="text"
-                      value={productionGroup}
-                      onChange={(e) => setProductionGroup(e.target.value)}
-                      placeholder="Misal: Kloter Pagi, Batch A, Selasa Sesi 1..."
-                      className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
-                    />
-                    {groupSuggestions.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 mt-1.5">
-                        {groupSuggestions.map((g) => {
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="po-production-group-date"
+                        type="date"
+                        value={kloterDateValue}
+                        onChange={(e) =>
+                          setProductionGroup(formatKloterFromDate(e.target.value))
+                        }
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                      />
+                      <span
+                        className={`px-2.5 py-2 rounded-xl border text-xs font-bold tabular-nums shrink-0 ${
+                          productionGroup
+                            ? 'bg-amber-50 border-amber-300 text-amber-900'
+                            : 'bg-stone-50 border-stone-200 text-stone-400'
+                        }`}
+                      >
+                        {productionGroup || 'KLO-......'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {dueDateKloterCode && (
+                        <button
+                          type="button"
+                          onClick={() => setProductionGroup(dueDateKloterCode)}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition whitespace-nowrap tabular-nums ${
+                            productionGroup === dueDateKloterCode
+                              ? 'bg-bakery-600 border-bakery-600 text-white'
+                              : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-bakery-50'
+                          }`}
+                        >
+                          Tgl Ambil ({dueDateKloterCode})
+                        </button>
+                      )}
+                      {todayKloterCode && todayKloterCode !== dueDateKloterCode && (
+                        <button
+                          type="button"
+                          onClick={() => setProductionGroup(todayKloterCode)}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition whitespace-nowrap tabular-nums ${
+                            productionGroup === todayKloterCode
+                              ? 'bg-bakery-600 border-bakery-600 text-white'
+                              : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-bakery-50'
+                          }`}
+                        >
+                          Hari Ini ({todayKloterCode})
+                        </button>
+                      )}
+                      {existingGroupCodes
+                        .filter((g) => g !== dueDateKloterCode && g !== todayKloterCode)
+                        .map((g) => {
                           const active =
                             productionGroup.trim().toLowerCase() === g.toLowerCase();
                           return (
@@ -671,7 +713,7 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
                               key={g}
                               type="button"
                               onClick={() => setProductionGroup(g)}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition whitespace-nowrap ${
+                              className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition whitespace-nowrap tabular-nums ${
                                 active
                                   ? 'bg-bakery-600 border-bakery-600 text-white'
                                   : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-bakery-50'
@@ -681,8 +723,7 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
                             </button>
                           );
                         })}
-                      </div>
-                    )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">

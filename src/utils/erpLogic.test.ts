@@ -24,12 +24,14 @@ import {
   createBackupBundle,
   extractProductionGroupNames,
   executeProductionBatch,
+  formatKloterFromDate,
   getIngredientStockValue,
   getPOProductionProgress,
   isDividendCategory,
   normalizePOPayments,
   normalizeProductionGroup,
   parseBackupPayload,
+  parseDateFromKloter,
   parsePOIds,
   resolveShippingFee,
   rollbackProductionBatch,
@@ -1036,7 +1038,14 @@ test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual 
   assert.equal(lower.status, 'gopay_lower');
 });
 
-test('PO production group classification: normalize, assign, edit, summarize, and preserve across backup', () => {
+test('PO production group classification: date->KLO-MMDDYY, normalize, assign, edit, summarize, and preserve across backup', () => {
+  assert.equal(formatKloterFromDate('2026-12-09'), 'KLO-120926');
+  assert.equal(formatKloterFromDate('2026-01-05'), 'KLO-010526');
+  assert.equal(formatKloterFromDate('invalid'), '');
+  assert.equal(parseDateFromKloter('KLO-120926'), '2026-12-09');
+  assert.equal(parseDateFromKloter('klo-010526'), '2026-01-05');
+  assert.equal(parseDateFromKloter('Kloter Pagi'), '');
+
   assert.equal(normalizeProductionGroup('  Kloter   Pagi  '), 'Kloter Pagi');
   assert.equal(normalizeProductionGroup(null), '');
 

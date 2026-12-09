@@ -95,6 +95,28 @@ export function normalizeProductionGroup(val: unknown): string {
   return safeText(val, '').replace(/\s+/g, ' ').trim();
 }
 
+export function formatKloterFromDate(dateStr: string): string {
+  const clean = safeText(dateStr, '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(clean);
+  if (!match) return '';
+  const [, yyyy, mm, dd] = match;
+  const monthNum = Number(mm);
+  const dayNum = Number(dd);
+  if (monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) return '';
+  return `KLO-${mm}${dd}${yyyy.slice(-2)}`;
+}
+
+export function parseDateFromKloter(groupName: unknown): string {
+  const clean = normalizeProductionGroup(groupName).toUpperCase();
+  const match = /^KLO-(\d{2})(\d{2})(\d{2})$/.exec(clean);
+  if (!match) return '';
+  const [, mm, dd, yy] = match;
+  const monthNum = Number(mm);
+  const dayNum = Number(dd);
+  if (monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) return '';
+  return `20${yy}-${mm}-${dd}`;
+}
+
 export function sanitizePreOrderRecord(po: Partial<PreOrder> | null | undefined): PreOrder | null {
   if (!po || typeof po !== 'object' || Array.isArray(po)) return null;
   const subtotal = Number(po.subtotal) || 0;

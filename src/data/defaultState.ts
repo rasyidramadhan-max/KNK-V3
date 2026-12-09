@@ -1,5 +1,6 @@
 import type { AppState } from '../types/erp';
 import { syncCustomersFromTransactions } from '../utils/crmLogic';
+import { formatKloterFromDate } from '../utils/erpLogic';
 import { getIngredientFallbackImage, getProductFallbackImage } from '../utils/format';
 import { SEED_IMAGES } from './seedImages';
 
@@ -176,7 +177,7 @@ export function getDefaultState(): AppState {
         total: 390000,
         paidAmount: 150000,
         note: 'Dikemas box isi 6, tambah kartu ucapan',
-        productionGroup: 'Kloter Pagi',
+        productionGroup: formatKloterFromDate(todayStr),
         items: [
           { id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 10 },
           { id: 'PRD-03', name: 'Cinnamon Roll Cream Cheese', price: 25000, qty: 6 },
@@ -195,7 +196,7 @@ export function getDefaultState(): AppState {
         total: 430000,
         paidAmount: 430000,
         note: 'Snack rapat jam 09.00 pagi',
-        productionGroup: 'Kloter Pagi',
+        productionGroup: formatKloterFromDate(todayStr),
         items: [
           { id: 'PRD-04', name: 'Pain au Chocolat', price: 27000, qty: 10 },
           { id: 'PRD-06', name: 'Es Kopi Susu Gula Aren', price: 18000, qty: 8 },

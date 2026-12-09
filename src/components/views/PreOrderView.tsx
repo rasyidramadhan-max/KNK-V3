@@ -18,8 +18,10 @@ import {
 } from '../../utils/crmLogic';
 import {
   extractProductionGroupNames,
+  formatKloterFromDate,
   getPOProductionProgress,
   normalizeProductionGroup,
+  parseDateFromKloter,
   safeText,
   sanitizeOrderItems,
 } from '../../utils/erpLogic';
@@ -70,13 +72,14 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
   onProducePOs,
   onNotify,
 }) => {
+  const todayYmd = new Date().toISOString().slice(0, 10);
   const [statusFilter, setStatusFilter] = useState('all');
   const [groupFilter, setGroupFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [batchGroupInput, setBatchGroupInput] = useState('');
+  const [batchGroupDate, setBatchGroupDate] = useState(todayYmd);
   const [editingGroupPoId, setEditingGroupPoId] = useState<string | null>(null);
-  const [inlineGroupInput, setInlineGroupInput] = useState('');
+  const [inlineGroupDate, setInlineGroupDate] = useState(todayYmd);
 
   const safePreorders = useMemo(
     () =>
@@ -98,15 +101,7 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
     [safePreorders]
   );
 
-  const groupPresets = useMemo(() => {
-    const merged = [...availableGroups];
-    for (const preset of ['Kloter Pagi', 'Kloter Siang', 'Kloter Sore']) {
-      if (!merged.some((g) => g.toLowerCase() === preset.toLowerCase())) {
-        merged.push(preset);
-      }
-    }
-    return merged;
-  }, [availableGroups]);
+  const batchKloterPreview = formatKloterFromDate(batchGroupDate);
 
   const normalizedEntries = safePreorders.map((po, idx) => ({
     po,
@@ -173,28 +168,40 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
   };
 
   const handleApplyBatchGroup = (targetGroup?: string) => {
-    const clean = normalizeProductionGroup(targetGroup ?? batchGroupInput);
+    const clean = normalizeProductionGroup(targetGroup ?? batchKloterPreview);
     if (!clean) {
-      onNotify?.('Isi nama kloter / grup produksi terlebih dahulu.', 'error');
+      onNotify?.('Pilih tanggal kloter produksi terlebih dahulu.', 'error');
       return;
     }
     onAssignGroup(
       selectedPOs.map((po) => safeText(po.id, '')).filter(Boolean),
       clean
     );
-    setBatchGroupInput('');
   };
 
-  const startInlineGroupEdit = (poId: string, currentGroup: string) => {
+  const startInlineGroupEdit = (poId: string, currentGroup: string, fallbackDueDate: string) => {
     setEditingGroupPoId(poId);
-    setInlineGroupInput(currentGroup);
+    const parsed = parseDateFromKloter(currentGroup);
+    if (parsed) {
+      setInlineGroupDate(parsed);
+    } else if (/^\d{4}-\d{2}-\d{2}/.test(fallbackDueDate)) {
+      setInlineGroupDate(fallbackDueDate.slice(0, 10));
+    } else {
+      setInlineGroupDate(todayYmd);
+    }
   };
 
   const commitInlineGroupEdit = (poId: string, overrideValue?: string) => {
-    const nextGroup = normalizeProductionGroup(overrideValue ?? inlineGroupInput);
+    const nextGroup =
+      overrideValue !== undefined
+        ? normalizeProductionGroup(overrideValue)
+        : formatKloterFromDate(inlineGroupDate);
+    if (overrideValue === undefined && !nextGroup) {
+      onNotify?.('Pilih tanggal kloter terlebih dahulu.', 'error');
+      return;
+    }
     onAssignGroup([poId], nextGroup);
     setEditingGroupPoId(null);
-    setInlineGroupInput('');
   };
 
   return (
@@ -320,34 +327,21 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-stone-700 shrink-0">
                   <Layers className="w-3.5 h-3.5 text-bakery-600" />
-                  Kelompokkan ke Kloter:
+                  Pilih Tanggal Kloter:
                 </span>
                 <input
-                  type="text"
-                  list="po-batch-group-options"
-                  aria-label="Nama kloter produksi gabungan"
-                  value={batchGroupInput}
-                  onChange={(e) => setBatchGroupInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleApplyBatchGroup();
-                    }
-                  }}
-                  placeholder="Nama kloter (misal: Batch Pagi)..."
-                  className="w-48 sm:w-52 px-2.5 py-1.5 rounded-lg border border-stone-200 bg-stone-50 text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                  type="date"
+                  aria-label="Tanggal kloter produksi gabungan"
+                  value={batchGroupDate}
+                  onChange={(e) => setBatchGroupDate(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-stone-200 bg-stone-50 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-bakery-500"
                 />
-                <datalist id="po-batch-group-options">
-                  {groupPresets.map((g) => (
-                    <option key={g} value={g} />
-                  ))}
-                </datalist>
                 <button
                   type="button"
                   onClick={() => handleApplyBatchGroup()}
-                  className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition whitespace-nowrap shrink-0"
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition whitespace-nowrap shrink-0 tabular-nums"
                 >
-                  Terapkan Kloter
+                  Terapkan {batchKloterPreview || 'Kloter'}
                 </button>
                 <button
                   type="button"
@@ -362,18 +356,20 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                   Lepas Kloter
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {groupPresets.slice(0, 4).map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => handleApplyBatchGroup(preset)}
-                    className="px-2 py-1 rounded-lg border border-stone-200 bg-stone-50 hover:bg-bakery-50 text-[11px] font-semibold text-stone-700 whitespace-nowrap"
-                  >
-                    + {preset}
-                  </button>
-                ))}
-              </div>
+              {availableGroups.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {availableGroups.slice(0, 4).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => handleApplyBatchGroup(preset)}
+                      className="px-2 py-1 rounded-lg border border-stone-200 bg-stone-50 hover:bg-bakery-50 text-[11px] font-semibold text-stone-700 whitespace-nowrap tabular-nums"
+                    >
+                      + {preset}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -463,9 +459,9 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                           <span className="text-stone-300">&middot;</span>
                           <button
                             type="button"
-                            onClick={() => startInlineGroupEdit(poId, groupName)}
-                            title="Ubah kloter produksi"
-                            className="inline-flex items-center gap-1 font-bold text-amber-800 hover:underline"
+                            onClick={() => startInlineGroupEdit(poId, groupName, poDueDate)}
+                            title="Ubah tanggal kloter produksi"
+                            className="inline-flex items-center gap-1 font-bold text-amber-800 hover:underline tabular-nums"
                           >
                             <Layers className="w-3 h-3 text-bakery-600" />
                             <span>{groupName}</span>
@@ -477,7 +473,7 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                           <span className="text-stone-300">&middot;</span>
                           <button
                             type="button"
-                            onClick={() => startInlineGroupEdit(poId, '')}
+                            onClick={() => startInlineGroupEdit(poId, '', poDueDate)}
                             className="font-semibold text-stone-500 hover:text-bakery-700 hover:underline"
                           >
                             + Atur Kloter
@@ -504,28 +500,15 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                 {isEditingGroup && (
                   <div className="flex flex-wrap items-center gap-1.5 bg-amber-50/70 border border-amber-200 rounded-xl p-2">
                     <input
-                      type="text"
-                      list={`po-inline-groups-${poId}`}
-                      aria-label={`Kloter produksi untuk ${poId}`}
-                      value={inlineGroupInput}
-                      onChange={(e) => setInlineGroupInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          commitInlineGroupEdit(poId);
-                        } else if (e.key === 'Escape') {
-                          e.preventDefault();
-                          setEditingGroupPoId(null);
-                        }
-                      }}
-                      placeholder="Misal: Kloter Pagi / Batch A"
-                      className="flex-1 min-w-[140px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                      type="date"
+                      aria-label={`Tanggal kloter produksi untuk ${poId}`}
+                      value={inlineGroupDate}
+                      onChange={(e) => setInlineGroupDate(e.target.value)}
+                      className="px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-bakery-500"
                     />
-                    <datalist id={`po-inline-groups-${poId}`}>
-                      {groupPresets.map((g) => (
-                        <option key={g} value={g} />
-                      ))}
-                    </datalist>
+                    <span className="text-[11px] font-bold text-amber-900 tabular-nums">
+                      &rarr; {formatKloterFromDate(inlineGroupDate) || 'Pilih tgl'}
+                    </span>
                     <button
                       type="button"
                       onClick={() => commitInlineGroupEdit(poId)}
@@ -548,7 +531,7 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                       type="button"
                       onClick={() => setEditingGroupPoId(null)}
                       aria-label={`Batal atur kloter ${poId}`}
-                      className="p-1 rounded-lg bg-white border border-stone-200 text-stone-500 hover:text-stone-800"
+                      className="p-1 rounded-lg bg-white border border-stone-200 text-stone-500 hover:text-stone-800 ml-auto"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
