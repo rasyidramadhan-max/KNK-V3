@@ -22,6 +22,7 @@ import { AccountsView } from './components/views/AccountsView';
 import { AppsScriptView } from './components/views/AppsScriptView';
 import { AssetsView } from './components/views/AssetsView';
 import { CashflowView } from './components/views/CashflowView';
+import { CustomersView } from './components/views/CustomersView';
 import { DashboardView } from './components/views/DashboardView';
 import { DataBackupView } from './components/views/DataBackupView';
 import { IngredientsView } from './components/views/IngredientsView';
@@ -41,6 +42,7 @@ import type {
   BrandConfig,
   CashflowType,
   CloudSyncStatus,
+  CustomerRecord,
   Ingredient,
   IngredientMovement,
   OrderLineItem,
@@ -85,11 +87,18 @@ import {
   updateCloudUser,
 } from './utils/cloudSync';
 import {
+  resolveCustomerPhone,
+  sanitizeCustomerRecord,
+  syncCustomersFromTransactions,
+  upsertCustomerRecord,
+} from './utils/crmLogic';
+import {
   applyManualIngredientAdjustment,
   applyManualProductStockAdjustment,
   applyPOPayment,
   applyPOStatusChange,
   applyPurchaseNota,
+  assignPOProductionGroup,
   buildAssetsCSV,
   buildBackupFilename,
   buildCashflowCSV,
@@ -99,6 +108,7 @@ import {
   checkoutCart,
   createBackupBundle,
   executeProductionBatch,
+  normalizeProductionGroup,
   parseBackupPayload,
   resolveShippingFee,
   rollbackProductionBatch,
@@ -274,6 +284,7 @@ function loadInitialState(): AppState {
           id: safeText(s.id, ''),
           date: safeText(s.date, ''),
           customer: safeText(s.customer, 'Pelanggan Umum') || 'Pelanggan Umum',
+          customerPhone: safeText(s.customerPhone, ''),
           payment: safeText(s.payment, 'Tunai') || 'Tunai',
           subtotal,
           discount,
@@ -313,6 +324,12 @@ function loadInitialState(): AppState {
       .map((m) => sanitizeIngredientMovementRecord(m))
       .filter((m): m is IngredientMovement => m !== null);
 
+    const customers: CustomerRecord[] = Array.isArray(parsed.customers)
+      ? parsed.customers
+          .map((c, idx) => sanitizeCustomerRecord(c, idx))
+          .filter((c): c is CustomerRecord => c !== null)
+      : syncCustomersFromTransactions([], sales, preorders);
+
     return {
       brand,
       products,
@@ -322,6 +339,7 @@ function loadInitialState(): AppState {
       productions,
       preorders,
       sales,
+      customers,
       cashflow,
       assets,
     };
@@ -385,7 +403,7 @@ export default function App() {
   const [isPOModalOpen, setPOModalOpen] = useState(false);
   const [editingPO, setEditingPO] = useState<PreOrder | null>(null);
   const [payingPO, setPayingPO] = useState<PreOrder | null>(null);
-  const [preselectedProductionPoId, setPreselectedProductionPoId] = useState<string | null>(null);
+  const [preselectedProductionPoIds, setPreselectedProductionPoIds] = useState<string[]>([]);
   const [isIngredientModalOpen, setIngredientModalOpen] = useState(false);
   const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null);
   const [isPurchaseNotaOpen, setPurchaseNotaOpen] = useState(false);
@@ -703,7 +721,7 @@ export default function App() {
         setConfirmDialog({
           isOpen: true,
           title: 'Pulihkan Data dari File Backup?',
-          message: `File berisi ${res.counts.products} produk, ${res.counts.preorders} Pre-Order, ${res.counts.sales} transaksi kasir, dan ${res.counts.cashflow} mutasi kas. Data saat ini akan diganti dengan isi file ini.`,
+          message: `File berisi ${res.counts.products} produk, ${res.counts.preorders} Pre-Order, ${res.counts.sales} transaksi kasir, ${res.counts.customers} pelanggan, dan ${res.counts.cashflow} mutasi kas. Data saat ini akan diganti dengan isi file ini.`,
           onConfirm: () => {
             commitState(res.state, true);
             try {
@@ -778,14 +796,21 @@ export default function App() {
 
   const handleCheckoutPOS = (params: {
     customer: string;
+    customerPhone?: string;
     payment: PaymentMethod;
     discount: number;
     shippingFee: number;
     cashReceived: number;
   }): boolean => {
+    const resolvedPhone = resolveCustomerPhone(
+      state.customers,
+      params.customerPhone,
+      params.customer
+    );
     const res = checkoutCart(state, {
       items: cart,
       customer: params.customer,
+      customerPhone: resolvedPhone,
       payment: params.payment,
       discount: params.discount,
       shippingFee: params.shippingFee,
@@ -803,6 +828,7 @@ export default function App() {
         id: res.sale.id,
         date: res.sale.date,
         customer: res.sale.customer,
+        customerPhone: res.sale.customerPhone || resolvedPhone,
         payment: res.sale.payment,
         items: res.sale.items,
         subtotal: res.sale.subtotal,
@@ -829,6 +855,7 @@ export default function App() {
         phone: payload.phone,
         dueDate: payload.dueDate,
         note: payload.note,
+        productionGroup: payload.productionGroup,
         items: payload.items,
         discount: payload.discount,
         shippingFee: payload.shippingFee,
@@ -839,7 +866,11 @@ export default function App() {
         notify(res.error, 'error');
         return;
       }
-      commitState(res.nextState, true);
+      const crmRes = upsertCustomerRecord(res.nextState.customers, {
+        name: payload.customer,
+        phone: payload.phone,
+      });
+      commitState({ ...res.nextState, customers: crmRes.customers }, true);
       setPOModalOpen(false);
       setEditingPO(null);
       notify(`Pre-Order ${payload.poId} berhasil diperbarui!`, 'success');
@@ -854,6 +885,7 @@ export default function App() {
     );
     const nowIso = new Date().toISOString();
     const poId = 'PO-' + Date.now().toString().slice(-6);
+    const cleanGroup = normalizeProductionGroup(payload.productionGroup);
 
     const po: PreOrder = {
       id: poId,
@@ -868,6 +900,7 @@ export default function App() {
       total: totals.total,
       paidAmount: totals.dp,
       note: payload.note,
+      ...(cleanGroup ? { productionGroup: cleanGroup } : {}),
       items: payload.items,
       payments:
         totals.dp > 0
@@ -897,10 +930,17 @@ export default function App() {
           ]
         : state.cashflow;
 
+    const crmRes = upsertCustomerRecord(state.customers, {
+      name: po.customer,
+      phone: po.phone,
+      nowIso,
+    });
+
     commitState(
       {
         ...state,
         preorders: [po, ...state.preorders],
+        customers: crmRes.customers,
         cashflow: nextCashflow,
       },
       true
@@ -941,6 +981,18 @@ export default function App() {
     commitState(res.nextState, true);
     setPayingPO(null);
     notify(`Pembayaran untuk ${poId} tercatat!`, 'success');
+  };
+
+  const handleAssignPOGroup = (poIds: string[], groupName: string) => {
+    if (poIds.length === 0) return;
+    const cleanGroup = normalizeProductionGroup(groupName);
+    const nextPreorders = assignPOProductionGroup(state.preorders, poIds, cleanGroup);
+    commitState({ ...state, preorders: nextPreorders }, true);
+    if (cleanGroup) {
+      notify(`${poIds.length} PO dikelompokkan ke kloter "${cleanGroup}".`, 'success');
+    } else {
+      notify(`Kloter produksi dilepas dari ${poIds.length} PO.`, 'info');
+    }
   };
 
   // Production & BOM Handlers
@@ -1183,6 +1235,63 @@ export default function App() {
         notify('Aset dihapus.', 'info');
       },
     });
+  };
+
+  // CRM Customer Handlers
+  const handleSaveCustomer = (payload: {
+    id?: string;
+    name: string;
+    phone: string;
+    note: string;
+  }) => {
+    const res = upsertCustomerRecord(state.customers, payload);
+    if (res.action === 'skipped') {
+      notify('Lengkapi nama atau nomor WhatsApp pelanggan.', 'error');
+      return;
+    }
+    commitState({ ...state, customers: res.customers }, true);
+    notify(
+      res.action === 'created'
+        ? `Pelanggan "${res.customer?.name}" ditambahkan ke CRM!`
+        : `Data pelanggan "${res.customer?.name}" diperbarui!`,
+      'success'
+    );
+  };
+
+  const handleDeleteCustomer = (customer: CustomerRecord) => {
+    setConfirmDialog({
+      isOpen: true,
+      title: 'Hapus Pelanggan CRM?',
+      message: `Kontak "${customer.name}" akan dihapus dari database CRM (riwayat transaksi POS/PO tetap tersimpan).`,
+      onConfirm: () => {
+        commitState(
+          {
+            ...state,
+            customers: state.customers.filter((c) => c.id !== customer.id),
+          },
+          true
+        );
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+        notify('Pelanggan dihapus dari CRM.', 'info');
+      },
+    });
+  };
+
+  const handleBackfillCustomers = () => {
+    const prevCount = state.customers.length;
+    const synced = syncCustomersFromTransactions(
+      state.customers,
+      state.sales,
+      state.preorders
+    );
+    commitState({ ...state, customers: synced }, true);
+    const added = Math.max(0, synced.length - prevCount);
+    notify(
+      added > 0
+        ? `${added} pelanggan baru berhasil diimpor dari riwayat POS & PO!`
+        : 'Seluruh data pelanggan dari POS & PO sudah tersinkron.',
+      'success'
+    );
   };
 
   const resetOpenModals = useCallback(() => {
@@ -1585,6 +1694,9 @@ export default function App() {
               <POSView
                 products={state.products}
                 sales={state.sales}
+                preorders={state.preorders}
+                customers={state.customers}
+                brand={state.brand}
                 cart={cart}
                 isMobileMode={isMobileMode}
                 onAddToCart={handleAddToCart}
@@ -1598,6 +1710,11 @@ export default function App() {
                       id: s.id,
                       date: s.date,
                       customer: s.customer,
+                      customerPhone: resolveCustomerPhone(
+                        state.customers,
+                        s.customerPhone,
+                        s.customer
+                      ),
                       payment: s.payment,
                       items: s.items,
                       subtotal: s.subtotal,
@@ -1615,6 +1732,8 @@ export default function App() {
               <PreOrderView
                 preorders={state.preorders}
                 productions={state.productions}
+                brand={state.brand}
+                customers={state.customers}
                 isMobileMode={isMobileMode}
                 onOpenNewPO={() => {
                   setEditingPO(null);
@@ -1625,26 +1744,77 @@ export default function App() {
                   setPOModalOpen(true);
                 }}
                 onUpdateStatus={handleUpdatePOStatus}
+                onAssignGroup={handleAssignPOGroup}
                 onProducePO={(poId) => {
                   if (!canAccessTab(session.user.role, 'production')) {
                     notify('Menu Produksi khusus untuk peran Produksi atau Owner.', 'info');
                     return;
                   }
-                  setPreselectedProductionPoId(poId);
+                  setPreselectedProductionPoIds([poId]);
+                  setActiveTab('production');
+                }}
+                onProducePOs={(poIds) => {
+                  if (!canAccessTab(session.user.role, 'production')) {
+                    notify('Menu Produksi khusus untuk peran Produksi atau Owner.', 'info');
+                    return;
+                  }
+                  if (poIds.length === 0) return;
+                  setPreselectedProductionPoIds(poIds);
                   setActiveTab('production');
                 }}
                 onPrintPO={(po) => setReceipts([buildPOReceiptData(po)])}
                 onBatchPrintPOs={(pos) => setReceipts(pos.map(buildPOReceiptData))}
                 onOpenPayPO={(po) => setPayingPO(po)}
+                onNotify={notify}
               />
             )}
 
             {effectiveTab === 'settlement' && (
               <SettlementView
                 preorders={state.preorders}
+                brand={state.brand}
+                customers={state.customers}
                 isMobileMode={isMobileMode}
                 onOpenPayPO={(po) => setPayingPO(po)}
                 onPrintPO={(po) => setReceipts([buildPOReceiptData(po)])}
+                onNotify={notify}
+              />
+            )}
+
+            {effectiveTab === 'customers' && (
+              <CustomersView
+                customers={state.customers}
+                sales={state.sales}
+                preorders={state.preorders}
+                brand={state.brand}
+                isMobileMode={isMobileMode}
+                onSaveCustomer={handleSaveCustomer}
+                onDeleteCustomer={handleDeleteCustomer}
+                onBackfillFromHistory={handleBackfillCustomers}
+                onPrintPO={(po) => setReceipts([buildPOReceiptData(po)])}
+                onOpenPayPO={(po) => setPayingPO(po)}
+                onPrintSale={(s) =>
+                  setReceipts([
+                    {
+                      title: 'FAKTUR PENJUALAN',
+                      id: s.id,
+                      date: s.date,
+                      customer: s.customer,
+                      customerPhone: resolveCustomerPhone(
+                        state.customers,
+                        s.customerPhone,
+                        s.customer
+                      ),
+                      payment: s.payment,
+                      items: s.items,
+                      subtotal: s.subtotal,
+                      discount: s.discount,
+                      shippingFee: resolveShippingFee(s.subtotal, s.discount, s.total, s.shippingFee),
+                      total: s.total,
+                    },
+                  ])
+                }
+                onNotify={notify}
               />
             )}
 
@@ -1654,12 +1824,13 @@ export default function App() {
                 ingredients={state.ingredients}
                 preorders={state.preorders}
                 productions={state.productions}
-                preselectedPoId={preselectedProductionPoId}
-                onClearPreselectedPo={() => setPreselectedProductionPoId(null)}
+                preselectedPoIds={preselectedProductionPoIds}
+                onClearPreselectedPos={() => setPreselectedProductionPoIds([])}
                 isMobileMode={isMobileMode}
                 onExecuteProduction={handleExecuteProduction}
                 onRollbackProduction={handleRollbackProduction}
                 onMarkPOReady={(poId) => handleUpdatePOStatus(poId, 'Siap Diambil')}
+                onAssignGroup={handleAssignPOGroup}
                 onOpenBOMModal={(prod) => setEditingBOMProduct(prod)}
                 onNotify={notify}
               />
@@ -1845,6 +2016,9 @@ export default function App() {
         isOpen={isPOModalOpen}
         editingPO={editingPO}
         products={state.products}
+        customers={state.customers}
+        sales={state.sales}
+        preorders={state.preorders}
         isMobileMode={isMobileMode}
         onClose={() => {
           setPOModalOpen(false);
@@ -1910,6 +2084,7 @@ export default function App() {
       <ReceiptModal
         receipts={receipts}
         brand={state.brand}
+        customers={state.customers}
         onClose={() => setReceipts([])}
         onNotify={notify}
       />

@@ -4,6 +4,7 @@ import type {
   BOMItem,
   BrandConfig,
   CashflowEntry,
+  CustomerRecord,
   Ingredient,
   IngredientMovement,
   MaterialUsed,
@@ -18,6 +19,11 @@ import type {
   ReceiptTemplateConfig,
   Sale,
 } from '../types/erp';
+import {
+  sanitizeCustomerRecord,
+  syncCustomersFromTransactions,
+  upsertCustomerRecord,
+} from './crmLogic';
 
 export function safeParseArray<T>(val: unknown): T[] {
   if (Array.isArray(val)) return val as T[];
@@ -85,6 +91,10 @@ function sanitizeStockDeductedMap(rawMap: unknown): Record<string, number> | und
   return out;
 }
 
+export function normalizeProductionGroup(val: unknown): string {
+  return safeText(val, '').replace(/\s+/g, ' ').trim();
+}
+
 export function sanitizePreOrderRecord(po: Partial<PreOrder> | null | undefined): PreOrder | null {
   if (!po || typeof po !== 'object' || Array.isArray(po)) return null;
   const subtotal = Number(po.subtotal) || 0;
@@ -92,6 +102,7 @@ export function sanitizePreOrderRecord(po: Partial<PreOrder> | null | undefined)
   const total = Number(po.total) || 0;
   const orderDate = safeText(po.orderDate, '');
   const items = sanitizeOrderItems(po.items);
+  const productionGroup = normalizeProductionGroup(po.productionGroup);
 
   return {
     id: safeText(po.id, '') || `PO-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
@@ -110,6 +121,7 @@ export function sanitizePreOrderRecord(po: Partial<PreOrder> | null | undefined)
     payments: normalizePOPayments(po.payments, orderDate),
     stockDeducted: Boolean(po.stockDeducted ?? po.status === 'Selesai'),
     stockDeductedItems: sanitizeStockDeductedMap(po.stockDeductedItems),
+    ...(productionGroup ? { productionGroup } : {}),
   };
 }
 
@@ -671,6 +683,7 @@ export function updateExistingPO(
     phone: string;
     dueDate: string;
     note: string;
+    productionGroup?: string;
     items: OrderLineItem[];
     discount: number;
     shippingFee?: number;
@@ -790,6 +803,11 @@ export function updateExistingPO(
     nextStockDeductedItems = recalculatedDeductMap;
   }
 
+  const nextGroup =
+    params.productionGroup !== undefined
+      ? normalizeProductionGroup(params.productionGroup)
+      : normalizeProductionGroup(targetPO.productionGroup);
+
   const updatedPO: PreOrder = {
     ...targetPO,
     customer,
@@ -805,6 +823,11 @@ export function updateExistingPO(
     payments: nextPayments,
     ...(wasDeducted ? { stockDeducted: true, stockDeductedItems: nextStockDeductedItems } : {}),
   };
+  if (nextGroup) {
+    updatedPO.productionGroup = nextGroup;
+  } else {
+    delete updatedPO.productionGroup;
+  }
 
   return {
     ok: true,
@@ -823,6 +846,7 @@ export function checkoutCart(
   params: {
     items: OrderLineItem[];
     customer: string;
+    customerPhone?: string;
     payment: string;
     discount: number;
     shippingFee?: number;
@@ -853,11 +877,13 @@ export function checkoutCart(
   const nowIso = params.nowIso || new Date().toISOString();
   const invId = params.invId || 'INV-' + Date.now().toString().slice(-5);
   const customer = params.customer.trim() || 'Pelanggan Umum';
+  const cleanPhone = (params.customerPhone || '').trim();
 
   const sale: Sale = {
     id: invId,
     date: nowIso,
     customer,
+    ...(cleanPhone ? { customerPhone: cleanPhone } : {}),
     payment: params.payment,
     subtotal,
     discount,
@@ -884,6 +910,12 @@ export function checkoutCart(
     amount: total,
   };
 
+  const crmUpsert = upsertCustomerRecord(state.customers || [], {
+    name: customer,
+    phone: cleanPhone,
+    nowIso,
+  });
+
   return {
     ok: true,
     sale,
@@ -892,6 +924,7 @@ export function checkoutCart(
       products: nextProducts,
       sales: [sale, ...state.sales],
       cashflow: [cfEntry, ...state.cashflow],
+      customers: crmUpsert.customers,
     },
   };
 }
@@ -1666,6 +1699,116 @@ export function aggregateMultiplePOItems(
   };
 }
 
+export interface POProductionGroupSummary {
+  groupName: string;
+  poIds: string[];
+  poCount: number;
+  totalPcs: number;
+  remainPcs: number;
+  preorders: PreOrder[];
+}
+
+export function assignPOProductionGroup(
+  preorders: PreOrder[],
+  poIds: string[],
+  groupName: string
+): PreOrder[] {
+  const safePreorders = Array.isArray(preorders) ? preorders : [];
+  const targetSet = new Set(
+    (Array.isArray(poIds) ? poIds : []).map((id) => safeText(id, '').trim()).filter(Boolean)
+  );
+  if (targetSet.size === 0) return safePreorders;
+  const cleanGroup = normalizeProductionGroup(groupName);
+
+  return safePreorders.map((po) => {
+    if (!po || typeof po !== 'object' || !targetSet.has(po.id)) return po;
+    const next = { ...po };
+    if (cleanGroup) {
+      next.productionGroup = cleanGroup;
+    } else {
+      delete next.productionGroup;
+    }
+    return next;
+  });
+}
+
+export function extractProductionGroupNames(preorders: PreOrder[]): string[] {
+  const safePreorders = Array.isArray(preorders) ? preorders : [];
+  const seen = new Map<string, string>();
+  for (const po of safePreorders) {
+    if (!po || typeof po !== 'object') continue;
+    const clean = normalizeProductionGroup(po.productionGroup);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.set(key, clean);
+    }
+  }
+  return Array.from(seen.values());
+}
+
+export function summarizePOProductionGroups(
+  preorders: PreOrder[],
+  productions: ProductionBatch[],
+  allPreorders?: PreOrder[]
+): {
+  groups: POProductionGroupSummary[];
+  ungroupedPOs: PreOrder[];
+} {
+  const safePreorders = Array.isArray(preorders)
+    ? preorders.filter((p): p is PreOrder => Boolean(p && typeof p === 'object'))
+    : [];
+  const pool =
+    Array.isArray(allPreorders) && allPreorders.length > 0 ? allPreorders : safePreorders;
+  const allocated = getAllocatedProductionsByPO(pool, productions);
+
+  const byGroupKey = new Map<string, POProductionGroupSummary>();
+  const ungroupedPOs: PreOrder[] = [];
+
+  for (const po of safePreorders) {
+    const status = safeText(po.status, 'Menunggu') || 'Menunggu';
+    if (!['Menunggu', 'Diproses'].includes(status)) continue;
+
+    const cleanGroup = normalizeProductionGroup(po.productionGroup);
+    if (!cleanGroup) {
+      ungroupedPOs.push(po);
+      continue;
+    }
+
+    const items = sanitizeOrderItems(po.items);
+    const poProduced = (po.id && allocated[po.id]) || {};
+    const totalPcs = items.reduce((sum, it) => sum + Number(it.qty), 0);
+    const remainPcs = items.reduce(
+      (sum, it) => sum + Math.max(0, Number(it.qty) - (poProduced[it.id] || 0)),
+      0
+    );
+
+    const key = cleanGroup.toLowerCase();
+    let entry = byGroupKey.get(key);
+    if (!entry) {
+      entry = {
+        groupName: cleanGroup,
+        poIds: [],
+        poCount: 0,
+        totalPcs: 0,
+        remainPcs: 0,
+        preorders: [],
+      };
+      byGroupKey.set(key, entry);
+    }
+    entry.poIds.push(po.id);
+    entry.poCount += 1;
+    entry.totalPcs += totalPcs;
+    entry.remainPcs += remainPcs;
+    entry.preorders.push(po);
+  }
+
+  return {
+    groups: Array.from(byGroupKey.values()),
+    ungroupedPOs,
+  };
+}
+
 export function buildCashflowCSV(cashflow: CashflowEntry[]): string {
   const headers = ['ID', 'Tanggal', 'Jenis', 'Kategori', 'Keterangan', 'Nominal'];
   const rows = cashflow.map((c) => [
@@ -1856,10 +1999,12 @@ export function sanitizeAppState(
       const subtotal = Number(s.subtotal) || 0;
       const discount = Number(s.discount) || 0;
       const total = Number(s.total) || 0;
+      const phone = safeText(s.customerPhone, '').trim();
       return {
         id: safeText(s.id, ''),
         date: safeText(s.date, ''),
         customer: safeText(s.customer, 'Pelanggan Umum') || 'Pelanggan Umum',
+        ...(phone ? { customerPhone: phone } : {}),
         payment: safeText(s.payment, 'Tunai') || 'Tunai',
         subtotal,
         discount,
@@ -1903,6 +2048,13 @@ export function sanitizeAppState(
     .map((m) => sanitizeIngredientMovementRecord(m))
     .filter((m): m is IngredientMovement => m !== null);
 
+  const hasExplicitCustomers = Array.isArray(candidateState.customers);
+  const rawCustomers: CustomerRecord[] = hasExplicitCustomers
+    ? candidateState.customers!
+        .map((c, idx) => sanitizeCustomerRecord(c, idx))
+        .filter((c): c is CustomerRecord => c !== null)
+    : syncCustomersFromTransactions([], sales, preorders);
+
   return {
     brand,
     products,
@@ -1914,6 +2066,7 @@ export function sanitizeAppState(
     sales,
     cashflow,
     assets,
+    customers: rawCustomers,
   };
 }
 
@@ -1934,6 +2087,7 @@ export function parseBackupPayload(
         sales: number;
         cashflow: number;
         assets: number;
+        customers: number;
       };
     }
   | { ok: false; error: string } {
@@ -1967,6 +2121,7 @@ export function parseBackupPayload(
     'sales',
     'cashflow',
     'assets',
+    'customers',
   ];
   const hasRecognizedSection = recognizedKeys.some((k) => k in candidateState);
   if (!hasRecognizedSection) {
@@ -2002,6 +2157,7 @@ export function parseBackupPayload(
       sales: nextState.sales.length,
       cashflow: nextState.cashflow.length,
       assets: nextState.assets.length,
+      customers: nextState.customers.length,
     },
   };
 }

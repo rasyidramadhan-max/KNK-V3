@@ -4,7 +4,9 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
+  MessageCircle,
   Printer,
   QrCode,
   RotateCcw,
@@ -13,7 +15,13 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { BrandConfig, ReceiptData, ReceiptTemplateConfig } from '../../types/erp';
+import type { BrandConfig, CustomerRecord, ReceiptData, ReceiptTemplateConfig } from '../../types/erp';
+import {
+  buildPOWhatsAppMessage,
+  buildSaleWhatsAppMessage,
+  buildWhatsAppUrl,
+  resolveCustomerPhone,
+} from '../../utils/crmLogic';
 import { formatDate, formatRupiah, getBrandFallbackLogo } from '../../utils/format';
 import {
   DEFAULT_STORE_QRIS_PAYLOAD,
@@ -36,6 +44,7 @@ import {
 interface ReceiptModalProps {
   receipts: ReceiptData[];
   brand: BrandConfig;
+  customers?: CustomerRecord[];
   onClose: () => void;
   onNotify: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
@@ -193,6 +202,7 @@ const SawtoothEdge: React.FC<{ direction: 'top' | 'bottom' }> = ({ direction }) 
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   receipts,
   brand,
+  customers = [],
   onClose,
   onNotify,
 }) => {
@@ -203,6 +213,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     isCustomized: boolean;
   }>(() => loadSavedTemplate(brand));
   const [activeIndex, setActiveIndex] = useState(0);
+  const [waPhoneInput, setWaPhoneInput] = useState('');
   const [resolvedQrisSources, setResolvedQrisSources] = useState<Array<string | null>>([]);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(
     null
@@ -220,6 +231,17 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       setConnectedPrinter(getConnectedPrinterName());
     }
   }, [receipts]);
+
+  useEffect(() => {
+    const activeReceipt = receipts[Math.min(activeIndex, Math.max(0, receipts.length - 1))];
+    if (!activeReceipt) {
+      setWaPhoneInput('');
+      return;
+    }
+    setWaPhoneInput(
+      resolveCustomerPhone(customers, activeReceipt.customerPhone, activeReceipt.customer)
+    );
+  }, [receipts, activeIndex, customers]);
 
   useEffect(() => {
     if (!templateState.isCustomized) {
@@ -442,6 +464,44 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   const storeTitle = template.storeName || brand.name;
   const storeAddress = template.address || brand.address;
+  const waMessage =
+    receipt.paidAmount !== undefined
+      ? buildPOWhatsAppMessage(
+          {
+            id: receipt.id,
+            orderDate: receipt.date,
+            dueDate: receipt.dueDate || '-',
+            customer: receipt.customer,
+            phone: waPhoneInput,
+            status: remain > 0 ? 'Menunggu' : 'Selesai',
+            subtotal: receipt.subtotal,
+            discount: receipt.discount,
+            shippingFee: receipt.shippingFee,
+            total: receipt.total,
+            paidAmount: receipt.paidAmount,
+            note: receipt.note || '',
+            items: safeItems,
+            payments: [],
+          },
+          { name: storeTitle, address: storeAddress },
+          'receipt'
+        )
+      : buildSaleWhatsAppMessage(
+          {
+            id: receipt.id,
+            date: receipt.date,
+            customer: receipt.customer,
+            customerPhone: waPhoneInput,
+            payment: receipt.payment,
+            subtotal: receipt.subtotal,
+            discount: receipt.discount,
+            shippingFee: receipt.shippingFee,
+            total: receipt.total,
+            items: safeItems,
+          },
+          { name: storeTitle, address: storeAddress }
+        );
+  const waUrl = buildWhatsAppUrl(waPhoneInput, waMessage);
 
   return (
     <div
@@ -1280,6 +1340,49 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
         {/* Action Buttons */}
         <div className="no-print space-y-2 pt-1 shrink-0">
+          {/* 1-Klik Kirim Faktur / Tagihan WhatsApp */}
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 bg-emerald-50/80 border border-emerald-200/80 rounded-xl p-1.5">
+            <input
+              type="text"
+              aria-label="No. WhatsApp penerima faktur"
+              value={waPhoneInput}
+              onChange={(e) => setWaPhoneInput(e.target.value)}
+              placeholder="No. WA (0812...)"
+              className="flex-1 min-w-[120px] px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            {waUrl ? (
+              <a
+                href={waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Kirim WA</span>
+              </a>
+            ) : (
+              <span className="px-2.5 py-1.5 rounded-lg bg-white/80 border border-emerald-200 text-emerald-800/70 text-[11px] font-semibold whitespace-nowrap shrink-0">
+                Isi No. WA
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (navigator.clipboard?.writeText) {
+                  void navigator.clipboard
+                    .writeText(waMessage)
+                    .then(() => onNotify('Teks faktur WhatsApp berhasil disalin!', 'success'))
+                    .catch(() => onNotify('Gagal menyalin teks WhatsApp.', 'error'));
+                }
+              }}
+              aria-label="Salin teks faktur WhatsApp"
+              className="px-2.5 py-1.5 rounded-lg bg-white border border-stone-200 hover:bg-stone-50 text-stone-700 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Salin</span>
+            </button>
+          </div>
+
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"

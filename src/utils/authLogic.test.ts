@@ -128,10 +128,12 @@ test('canAccessTab enforces role-based tab boundaries cleanly', () => {
   assert.equal(canAccessTab('admin', 'accounts'), true);
   assert.equal(canAccessTab('kasir', 'pos'), true);
   assert.equal(canAccessTab('kasir', 'preorder'), true);
+  assert.equal(canAccessTab('kasir', 'customers'), true);
   assert.equal(canAccessTab('kasir', 'cashflow'), false);
   assert.equal(canAccessTab('kasir', 'backup'), false);
   assert.equal(canAccessTab('produksi', 'production'), true);
   assert.equal(canAccessTab('produksi', 'ingredients'), true);
+  assert.equal(canAccessTab('produksi', 'customers'), false);
   assert.equal(canAccessTab('produksi', 'pos'), false);
 });
 

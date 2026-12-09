@@ -12,6 +12,7 @@ const ROLE_ALLOWED_TABS: Record<UserRole, TabId[]> = {
     'pos',
     'preorder',
     'settlement',
+    'customers',
     'production',
     'products',
     'ingredients',
@@ -21,7 +22,7 @@ const ROLE_ALLOWED_TABS: Record<UserRole, TabId[]> = {
     'appscript',
     'backup',
   ],
-  kasir: ['dashboard', 'pos', 'preorder', 'settlement', 'products', 'accounts'],
+  kasir: ['dashboard', 'pos', 'preorder', 'settlement', 'customers', 'products', 'accounts'],
   produksi: ['dashboard', 'preorder', 'production', 'products', 'ingredients', 'accounts'],
 };
 

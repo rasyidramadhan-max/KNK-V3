@@ -17,8 +17,9 @@ function initSheets() {
   getOrCreateSheet(ss, "MutasiBahan", ["ID", "Tanggal", "IDBahan", "NamaBahan", "Satuan", "Tipe", "Sumber", "Jumlah", "StokAkhir", "RefID", "Catatan"]);
   getOrCreateSheet(ss, "NotaPembelian", ["NoNota", "Tanggal", "Supplier", "Ongkir", "TotalNota", "DetailItem"]);
   getOrCreateSheet(ss, "Produksi", ["IDBatch", "Tanggal", "IDProduk", "NamaProduk", "Qty", "TotalHPP", "IDPO", "Catatan", "BahanTerpakai"]);
-  getOrCreateSheet(ss, "PreOrder", ["IDPO", "TanggalOrder", "TanggalAmbil", "Pelanggan", "NoHP", "Status", "Subtotal", "Diskon", "Total", "Terbayar", "Catatan", "DetailItem", "RiwayatBayar", "Ongkir", "StokTerpotong"]);
-  getOrCreateSheet(ss, "TransaksiPOS", ["NoStruk", "Tanggal", "Pelanggan", "Metode", "Subtotal", "Diskon", "Total", "DetailItem", "Ongkir"]);
+  getOrCreateSheet(ss, "PreOrder", ["IDPO", "TanggalOrder", "TanggalAmbil", "Pelanggan", "NoHP", "Status", "Subtotal", "Diskon", "Total", "Terbayar", "Catatan", "DetailItem", "RiwayatBayar", "Ongkir", "StokTerpotong", "KloterProduksi"]);
+  getOrCreateSheet(ss, "TransaksiPOS", ["NoStruk", "Tanggal", "Pelanggan", "Metode", "Subtotal", "Diskon", "Total", "DetailItem", "Ongkir", "NoHP"]);
+  getOrCreateSheet(ss, "Pelanggan", ["ID", "Nama", "NoWA", "Catatan", "DibuatPada", "DiperbaruiPada"]);
   getOrCreateSheet(ss, "ArusKas", ["ID", "Tanggal", "Jenis", "Kategori", "Keterangan", "Nominal"]);
   getOrCreateSheet(ss, "Aset", ["ID", "Nama", "Kategori", "Qty", "HargaSatuan", "TanggalBeli", "Kondisi", "Lokasi"]);
   getOrCreateSheet(ss, "AkunPengguna", ["ID", "Username", "NamaLengkap", "Peran", "Salt", "PasswordHash", "Aktif", "DibuatPada"]);
@@ -281,7 +282,8 @@ function doGet(e) {
           items: parseJsonArray(r[11]),
           payments: parseJsonArray(r[12]),
           stockDeducted: stockInfo.stockDeducted,
-          stockDeductedItems: stockInfo.stockDeductedItems
+          stockDeductedItems: stockInfo.stockDeductedItems,
+          productionGroup: r.length > 15 ? asText(r[15], "") : ""
         };
       }),
       sales: readTable(ss.getSheetByName("TransaksiPOS"), function(r) {
@@ -298,9 +300,20 @@ function doGet(e) {
           discount: disc,
           shippingFee: ong,
           total: tot,
-          items: parseJsonArray(r[7])
+          items: parseJsonArray(r[7]),
+          customerPhone: r.length > 9 ? asText(r[9], "") : ""
         };
       }),
+      customers: ss.getSheetByName("Pelanggan") ? readTable(ss.getSheetByName("Pelanggan"), function(r) {
+        return {
+          id: asText(r[0], ""),
+          name: asText(r[1], ""),
+          phone: asText(r[2], ""),
+          note: asText(r[3], ""),
+          createdAt: asText(r[4], ""),
+          updatedAt: asText(r[5], "")
+        };
+      }) : [],
       cashflow: readTable(ss.getSheetByName("ArusKas"), function(r) {
         return {
           id: asText(r[0], ""),
@@ -566,17 +579,20 @@ function doPost(e) {
       overwriteSheet(ss.getSheetByName("Produksi"), ["IDBatch", "Tanggal", "IDProduk", "NamaProduk", "Qty", "TotalHPP", "IDPO", "Catatan", "BahanTerpakai"],
         (p.productions || []).map(function(x) { return [x.id, x.date, x.productId, x.productName, x.qty, x.totalCost, x.poId || "", x.note, JSON.stringify(x.materialsUsed || [])]; })
       );
-      overwriteSheet(ss.getSheetByName("PreOrder"), ["IDPO", "TanggalOrder", "TanggalAmbil", "Pelanggan", "NoHP", "Status", "Subtotal", "Diskon", "Total", "Terbayar", "Catatan", "DetailItem", "RiwayatBayar", "Ongkir", "StokTerpotong"],
+      overwriteSheet(ss.getSheetByName("PreOrder"), ["IDPO", "TanggalOrder", "TanggalAmbil", "Pelanggan", "NoHP", "Status", "Subtotal", "Diskon", "Total", "Terbayar", "Catatan", "DetailItem", "RiwayatBayar", "Ongkir", "StokTerpotong", "KloterProduksi"],
         (p.preorders || []).map(function(x) {
           var stockStateJson = JSON.stringify({
             deducted: Boolean(x.stockDeducted || x.status === "Selesai"),
             items: x.stockDeductedItems || null
           });
-          return [x.id, x.orderDate, x.dueDate, x.customer, x.phone, x.status, x.subtotal, x.discount, x.total, x.paidAmount, x.note, JSON.stringify(x.items || []), JSON.stringify(x.payments || []), x.shippingFee || 0, stockStateJson];
+          return [x.id, x.orderDate, x.dueDate, x.customer, x.phone, x.status, x.subtotal, x.discount, x.total, x.paidAmount, x.note, JSON.stringify(x.items || []), JSON.stringify(x.payments || []), x.shippingFee || 0, stockStateJson, x.productionGroup || ""];
         })
       );
-      overwriteSheet(ss.getSheetByName("TransaksiPOS"), ["NoStruk", "Tanggal", "Pelanggan", "Metode", "Subtotal", "Diskon", "Total", "DetailItem", "Ongkir"],
-        (p.sales || []).map(function(x) { return [x.id, x.date, x.customer, x.payment, x.subtotal, x.discount, x.total, JSON.stringify(x.items || []), x.shippingFee || 0]; })
+      overwriteSheet(ss.getSheetByName("TransaksiPOS"), ["NoStruk", "Tanggal", "Pelanggan", "Metode", "Subtotal", "Diskon", "Total", "DetailItem", "Ongkir", "NoHP"],
+        (p.sales || []).map(function(x) { return [x.id, x.date, x.customer, x.payment, x.subtotal, x.discount, x.total, JSON.stringify(x.items || []), x.shippingFee || 0, x.customerPhone || ""]; })
+      );
+      overwriteSheet(ss.getSheetByName("Pelanggan"), ["ID", "Nama", "NoWA", "Catatan", "DibuatPada", "DiperbaruiPada"],
+        (p.customers || []).map(function(x) { return [x.id, x.name, x.phone || "", x.note || "", x.createdAt || "", x.updatedAt || ""]; })
       );
       overwriteSheet(ss.getSheetByName("ArusKas"), ["ID", "Tanggal", "Jenis", "Kategori", "Keterangan", "Nominal"],
         (p.cashflow || []).map(function(x) { return [x.id, x.date, x.type, x.category, x.note, x.amount]; })

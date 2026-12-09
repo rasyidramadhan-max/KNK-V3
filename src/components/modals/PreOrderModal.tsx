@@ -1,13 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Pencil, RotateCcw, Search, ShoppingBag, Trash2, X } from 'lucide-react';
-import type { OrderLineItem, PaymentMethod, PreOrder, Product } from '../../types/erp';
+import type {
+  CustomerRecord,
+  OrderLineItem,
+  PaymentMethod,
+  PreOrder,
+  Product,
+  Sale,
+} from '../../types/erp';
+import { deriveCustomerSummaries } from '../../utils/crmLogic';
 import {
   calculatePOTotals,
+  extractProductionGroupNames,
   normalizePOPayments,
+  normalizeProductionGroup,
   safeText,
   sanitizeOrderItems,
 } from '../../utils/erpLogic';
 import { formatRupiah, getProductFallbackImage } from '../../utils/format';
+import { CustomerAutocomplete } from '../common/CustomerAutocomplete';
 
 export interface PreOrderFormPayload {
   poId?: string;
@@ -15,6 +26,7 @@ export interface PreOrderFormPayload {
   phone: string;
   dueDate: string;
   note: string;
+  productionGroup: string;
   items: OrderLineItem[];
   discount: number;
   shippingFee: number;
@@ -26,6 +38,9 @@ interface PreOrderModalProps {
   isOpen: boolean;
   editingPO: PreOrder | null;
   products: Product[];
+  customers?: CustomerRecord[];
+  sales?: Sale[];
+  preorders?: PreOrder[];
   isMobileMode?: boolean;
   onClose: () => void;
   onSave: (payload: PreOrderFormPayload) => void;
@@ -38,6 +53,9 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
   isOpen,
   editingPO,
   products,
+  customers = [],
+  sales = [],
+  preorders = [],
   isMobileMode = false,
   onClose,
   onSave,
@@ -49,6 +67,7 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
   const [phone, setPhone] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [note, setNote] = useState('');
+  const [productionGroup, setProductionGroup] = useState('');
   const [items, setItems] = useState<OrderLineItem[]>([]);
   const [discount, setDiscount] = useState('0');
   const [shippingFee, setShippingFee] = useState('0');
@@ -87,6 +106,7 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
       setPhone(safeText(editingPO.phone, ''));
       setDueDate(validDue);
       setNote(safeText(editingPO.note, ''));
+      setProductionGroup(normalizeProductionGroup(editingPO.productionGroup));
       setItems(sanitizeOrderItems(editingPO.items));
       setDiscount(String(Number(editingPO.discount) || 0));
       setShippingFee(String(inferredOngkir));
@@ -98,6 +118,7 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
       setPhone('');
       setDueDate(tomorrow);
       setNote('');
+      setProductionGroup('');
       setItems([]);
       setDiscount('0');
       setShippingFee('0');
@@ -131,6 +152,22 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
       ),
     [safeProducts, category, search]
   );
+
+  const customerSummaries = useMemo(
+    () => deriveCustomerSummaries(customers, sales, preorders),
+    [customers, sales, preorders]
+  );
+
+  const groupSuggestions = useMemo(() => {
+    const existing = extractProductionGroupNames(preorders);
+    const merged = [...existing];
+    for (const preset of ['Kloter Pagi', 'Kloter Siang', 'Kloter Sore']) {
+      if (!merged.some((g) => g.toLowerCase() === preset.toLowerCase())) {
+        merged.push(preset);
+      }
+    }
+    return merged.slice(0, 6);
+  }, [preorders]);
 
   if (!isOpen) return null;
 
@@ -207,6 +244,7 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
       phone: phone.trim(),
       dueDate,
       note: note.trim(),
+      productionGroup: normalizeProductionGroup(productionGroup),
       items,
       discount: totals.discount,
       shippingFee: totals.shippingFee,
@@ -540,14 +578,17 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
                       <label htmlFor="po-customer" className="block text-stone-500 font-semibold mb-1">
                         Nama Pelanggan *
                       </label>
-                      <input
+                      <CustomerAutocomplete
                         id="po-customer"
-                        type="text"
                         required
                         value={customer}
-                        onChange={(e) => setCustomer(e.target.value)}
+                        onChange={setCustomer}
+                        onSelectCustomer={(picked) => {
+                          setCustomer(picked.name);
+                          if (picked.phone) setPhone(picked.phone);
+                        }}
+                        summaries={customerSummaries}
                         placeholder="Nama pemesan..."
-                        className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
                       />
                     </div>
                     <div>
@@ -592,6 +633,56 @@ export const PreOrderModal: React.FC<PreOrderModalProps> = ({
                         className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
                       />
                     </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label
+                        htmlFor="po-production-group"
+                        className="block text-stone-500 font-semibold"
+                      >
+                        Kloter / Grup Produksi (Opsional)
+                      </label>
+                      {productionGroup && (
+                        <button
+                          type="button"
+                          onClick={() => setProductionGroup('')}
+                          className="text-[11px] font-semibold text-stone-500 hover:text-stone-800"
+                        >
+                          Hapus kloter
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="po-production-group"
+                      type="text"
+                      value={productionGroup}
+                      onChange={(e) => setProductionGroup(e.target.value)}
+                      placeholder="Misal: Kloter Pagi, Batch A, Selasa Sesi 1..."
+                      className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                    />
+                    {groupSuggestions.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-1.5">
+                        {groupSuggestions.map((g) => {
+                          const active =
+                            productionGroup.trim().toLowerCase() === g.toLowerCase();
+                          return (
+                            <button
+                              key={g}
+                              type="button"
+                              onClick={() => setProductionGroup(g)}
+                              className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition whitespace-nowrap ${
+                                active
+                                  ? 'bg-bakery-600 border-bakery-600 text-white'
+                                  : 'bg-stone-50 border-stone-200 text-stone-700 hover:bg-bakery-50'
+                              }`}
+                            >
+                              {g}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">

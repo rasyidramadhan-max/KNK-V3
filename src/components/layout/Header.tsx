@@ -21,6 +21,10 @@ export const PAGE_META: Record<TabId, { title: string; subtitle: string }> = {
     title: 'Pelunasan PO',
     subtitle: 'Pantau piutang PO dan catat cicilan atau pelunasan',
   },
+  customers: {
+    title: 'Pelanggan (CRM)',
+    subtitle: 'Database pelanggan otomatis, riwayat belanja, & kirim tagihan WhatsApp 1-klik',
+  },
   production: {
     title: 'Produksi & BOM',
     subtitle: 'Pilih PO yang diproduksi, potong stok bahan, tambah stok produk',

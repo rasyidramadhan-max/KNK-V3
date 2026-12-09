@@ -8,6 +8,7 @@ import {
   applyPOPayment,
   applyPOStatusChange,
   applyPurchaseNota,
+  assignPOProductionGroup,
   buildAssetsCSV,
   buildBackupFilename,
   buildCashflowCSV,
@@ -21,11 +22,13 @@ import {
   computeIngredientMetrics,
   computeProfitLossMetrics,
   createBackupBundle,
+  extractProductionGroupNames,
   executeProductionBatch,
   getIngredientStockValue,
   getPOProductionProgress,
   isDividendCategory,
   normalizePOPayments,
+  normalizeProductionGroup,
   parseBackupPayload,
   parsePOIds,
   resolveShippingFee,
@@ -34,6 +37,7 @@ import {
   sanitizeAppState,
   sanitizePreOrderRecord,
   sanitizeProductionBatchRecord,
+  summarizePOProductionGroups,
   updateCartItemPrice,
   updateExistingPO,
 } from './erpLogic';
@@ -87,6 +91,7 @@ function createFixtureState(): AppState {
       },
     ],
     sales: [],
+    customers: [],
     cashflow: [
       {
         id: 'CF-1',
@@ -217,6 +222,8 @@ test('checkoutCart deducts product stock and records sale + cashflow', () => {
   assert.equal(res.nextState.sales.length, 1);
   assert.equal(res.nextState.cashflow[0].amount, 70000);
   assert.equal(res.nextState.cashflow[0].type, 'masuk');
+  assert.equal(res.nextState.customers.length, 1);
+  assert.equal(res.nextState.customers[0].name, 'Budi');
 });
 
 test('applyPOPayment marks PO settled and logs cashflow', () => {
@@ -476,6 +483,7 @@ test('checkoutCart includes shippingFee in Sale total and cashflow', () => {
   const res = checkoutCart(state, {
     items: [{ id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 2 }],
     customer: 'Sari',
+    customerPhone: '0812-8888-9999',
     payment: 'Transfer',
     discount: 3000,
     shippingFee: 15000,
@@ -487,7 +495,9 @@ test('checkoutCart includes shippingFee in Sale total and cashflow', () => {
   assert.equal(res.sale.discount, 3000);
   assert.equal(res.sale.shippingFee, 15000);
   assert.equal(res.sale.total, 60000);
+  assert.equal(res.sale.customerPhone, '0812-8888-9999');
   assert.equal(res.nextState.cashflow[0].amount, 60000);
+  assert.equal(res.nextState.customers[0].phone, '0812-8888-9999');
 });
 
 test('updateExistingPO updates items, ongkir, payment delta cashflow, and reconciles stockDeducted safely', () => {
@@ -1024,6 +1034,120 @@ test('computeGopayComparison aggregates POS QRIS, non-cancelled PO QRIS, manual 
   assert.equal(lower.difference, -20000);
   assert.equal(lower.absDifference, 20000);
   assert.equal(lower.status, 'gopay_lower');
+});
+
+test('PO production group classification: normalize, assign, edit, summarize, and preserve across backup', () => {
+  assert.equal(normalizeProductionGroup('  Kloter   Pagi  '), 'Kloter Pagi');
+  assert.equal(normalizeProductionGroup(null), '');
+
+  const base = createFixtureState();
+  const poB: PreOrder = {
+    id: 'PO-102',
+    orderDate: '2026-12-01T09:00:00.000Z',
+    dueDate: '2026-12-03',
+    customer: 'Pak Budi',
+    phone: '0819999',
+    status: 'Diproses',
+    subtotal: 240000,
+    discount: 0,
+    total: 240000,
+    paidAmount: 240000,
+    note: '',
+    items: [{ id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 6 }],
+    payments: [],
+  };
+  const poDone: PreOrder = {
+    ...poB,
+    id: 'PO-103',
+    status: 'Selesai',
+    productionGroup: 'Kloter Pagi',
+  };
+  const poCancelled: PreOrder = {
+    ...poB,
+    id: 'PO-104',
+    status: 'Dibatalkan',
+    productionGroup: 'Batch Sore',
+  };
+
+  const assigned = assignPOProductionGroup(
+    [...base.preorders, poB, poDone, poCancelled],
+    ['PO-101', 'PO-102'],
+    '  Batch   Gabungan '
+  );
+  assert.equal(assigned[0].productionGroup, 'Batch Gabungan');
+  assert.equal(assigned[1].productionGroup, 'Batch Gabungan');
+  assert.equal(assigned[2].productionGroup, 'Kloter Pagi');
+
+  // Group names across all POs deduped case-insensitively
+  assert.deepEqual(extractProductionGroupNames(assigned), [
+    'Batch Gabungan',
+    'Kloter Pagi',
+    'Batch Sore',
+  ]);
+
+  // Summarize active POs (only Menunggu & Diproses, ignores Selesai & Dibatalkan)
+  const batchPartial = executeProductionBatch(
+    { ...base, preorders: assigned },
+    {
+      productId: 'PRD-01',
+      qty: 4,
+      poIds: ['PO-101'],
+      batchId: 'BCH-GRP',
+    }
+  );
+  assert.equal(batchPartial.ok, true);
+  if (!batchPartial.ok) return;
+
+  const summary = summarizePOProductionGroups(
+    batchPartial.nextState.preorders,
+    batchPartial.nextState.productions
+  );
+  assert.equal(summary.groups.length, 1);
+  assert.equal(summary.groups[0].groupName, 'Batch Gabungan');
+  assert.deepEqual(summary.groups[0].poIds, ['PO-101', 'PO-102']);
+  assert.equal(summary.groups[0].poCount, 2);
+  assert.equal(summary.groups[0].totalPcs, 16);
+  assert.equal(summary.groups[0].remainPcs, 12); // 16 - 4
+  assert.equal(summary.ungroupedPOs.length, 0);
+
+  // Clear classification on PO-102 -> moves into ungroupedPOs
+  const cleared = assignPOProductionGroup(batchPartial.nextState.preorders, ['PO-102'], '');
+  assert.equal(cleared[1].productionGroup, undefined);
+  const summaryAfterClear = summarizePOProductionGroups(
+    cleared,
+    batchPartial.nextState.productions
+  );
+  assert.equal(summaryAfterClear.groups[0].poCount, 1);
+  assert.equal(summaryAfterClear.ungroupedPOs.length, 1);
+  assert.equal(summaryAfterClear.ungroupedPOs[0].id, 'PO-102');
+
+  // updateExistingPO persists productionGroup change cleanly
+  const editRes = updateExistingPO(
+    { ...batchPartial.nextState, preorders: cleared },
+    {
+      poId: 'PO-102',
+      customer: 'Pak Budi',
+      phone: '0819999',
+      dueDate: '2026-12-03',
+      note: '',
+      productionGroup: 'Kloter Siang',
+      items: [{ id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 6 }],
+      discount: 0,
+    }
+  );
+  assert.equal(editRes.ok, true);
+  if (!editRes.ok) return;
+  assert.equal(editRes.preorder.productionGroup, 'Kloter Siang');
+
+  // sanitizePreOrderRecord & backup round-trip preserve productionGroup
+  const sanitized = sanitizePreOrderRecord(editRes.preorder);
+  assert.equal(sanitized?.productionGroup, 'Kloter Siang');
+  const bundle = createBackupBundle({ state: editRes.nextState });
+  const parsed = parseBackupPayload(JSON.stringify(bundle), base);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    assert.equal(parsed.state.preorders[1].productionGroup, 'Kloter Siang');
+  }
 });
 
 

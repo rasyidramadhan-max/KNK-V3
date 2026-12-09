@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Layers } from 'lucide-react';
 import type { Ingredient, MaterialUsed, PreOrder, Product, ProductionBatch } from '../../types/erp';
 import {
   aggregateMultiplePOItems,
   calculateBOMCost,
+  extractProductionGroupNames,
   getPOProductionProgress,
+  normalizeProductionGroup,
   previewProductionMaterials,
   safeParseArray,
   safeText,
   sanitizeOrderItems,
+  summarizePOProductionGroups,
 } from '../../utils/erpLogic';
 import { formatDate, formatRupiah, getProductFallbackImage } from '../../utils/format';
 
@@ -16,8 +20,8 @@ interface ProductionViewProps {
   ingredients: Ingredient[];
   preorders: PreOrder[];
   productions: ProductionBatch[];
-  preselectedPoId?: string | null;
-  onClearPreselectedPo?: () => void;
+  preselectedPoIds?: string[];
+  onClearPreselectedPos?: () => void;
   isMobileMode: boolean;
   onExecuteProduction: (params: {
     productId: string;
@@ -28,6 +32,7 @@ interface ProductionViewProps {
   }) => boolean;
   onRollbackProduction: (batchId: string) => void;
   onMarkPOReady: (poId: string) => void;
+  onAssignGroup: (poIds: string[], groupName: string) => void;
   onOpenBOMModal: (product: Product) => void;
   onNotify: (msg: string, type: 'error' | 'info' | 'success') => void;
 }
@@ -37,12 +42,13 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
   ingredients,
   preorders,
   productions,
-  preselectedPoId,
-  onClearPreselectedPo,
+  preselectedPoIds,
+  onClearPreselectedPos,
   isMobileMode,
   onExecuteProduction,
   onRollbackProduction,
   onMarkPOReady,
+  onAssignGroup,
   onOpenBOMModal,
   onNotify,
 }) => {
@@ -68,18 +74,38 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
   const [qty, setQty] = useState('10');
   const [note, setNote] = useState('');
   const [autoUpdatePOStatus, setAutoUpdatePOStatus] = useState(true);
+  const [quickGroupInput, setQuickGroupInput] = useState('');
 
   const activePOs = useMemo(
     () => safePreorders.filter((p) => ['Menunggu', 'Diproses'].includes(safeText(p.status, ''))),
     [safePreorders]
   );
 
-  useEffect(() => {
-    if (preselectedPoId && activePOs.some((po) => po.id === preselectedPoId)) {
-      setSelectedPoIds((prev) => (prev.includes(preselectedPoId) ? prev : [...prev, preselectedPoId]));
-      onClearPreselectedPo?.();
+  const groupSummary = useMemo(
+    () => summarizePOProductionGroups(activePOs, safeProductions, safePreorders),
+    [activePOs, safeProductions, safePreorders]
+  );
+
+  const groupPresets = useMemo(() => {
+    const existing = extractProductionGroupNames(safePreorders);
+    const merged = [...existing];
+    for (const preset of ['Kloter Pagi', 'Kloter Siang', 'Kloter Sore']) {
+      if (!merged.some((g) => g.toLowerCase() === preset.toLowerCase())) {
+        merged.push(preset);
+      }
     }
-  }, [preselectedPoId, activePOs, onClearPreselectedPo]);
+    return merged;
+  }, [safePreorders]);
+
+  useEffect(() => {
+    if (Array.isArray(preselectedPoIds) && preselectedPoIds.length > 0) {
+      const validIds = preselectedPoIds.filter((id) => activePOs.some((po) => po.id === id));
+      if (validIds.length > 0) {
+        setSelectedPoIds(validIds);
+      }
+      onClearPreselectedPos?.();
+    }
+  }, [preselectedPoIds, activePOs, onClearPreselectedPos]);
 
   useEffect(() => {
     if (!safeProducts.some((p) => p.id === selectedProductId) && safeProducts[0]) {
@@ -234,6 +260,64 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                 )}
               </div>
 
+              {groupSummary.groups.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold text-bakery-900 flex items-center gap-1">
+                    <Layers className="w-3.5 h-3.5 text-bakery-600" />
+                    <span>Pilih Cepat per Kloter Produksi:</span>
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {groupSummary.groups.map((grp) => {
+                      const isGroupSelected =
+                        grp.poIds.length > 0 &&
+                        grp.poIds.length === selectedPoIds.length &&
+                        grp.poIds.every((id) => selectedPoIds.includes(id));
+                      return (
+                        <button
+                          key={grp.groupName}
+                          type="button"
+                          onClick={() =>
+                            setSelectedPoIds(isGroupSelected ? [] : grp.poIds)
+                          }
+                          className={`px-2.5 py-1.5 rounded-xl border text-left transition tabular-nums ${
+                            isGroupSelected
+                              ? 'bg-bakery-600 border-bakery-600 text-white'
+                              : 'bg-white border-bakery-200 hover:border-bakery-400 text-stone-800'
+                          }`}
+                        >
+                          <span className="text-xs font-bold block leading-tight">
+                            {grp.groupName}
+                          </span>
+                          <span
+                            className={`text-[10px] font-semibold ${
+                              isGroupSelected ? 'text-bakery-100' : 'text-stone-500'
+                            }`}
+                          >
+                            {grp.poCount} PO · {grp.remainPcs > 0 ? `Sisa ${grp.remainPcs} pcs` : 'Siap semua'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {groupSummary.ungroupedPOs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedPoIds(groupSummary.ungroupedPOs.map((po) => po.id))
+                        }
+                        className="px-2.5 py-1.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-left transition tabular-nums"
+                      >
+                        <span className="text-xs font-semibold text-stone-700 block leading-tight">
+                          Belum Dikelompokkan
+                        </span>
+                        <span className="text-[10px] text-stone-500">
+                          {groupSummary.ungroupedPOs.length} PO
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {activePOs.length === 0 ? (
                 <p className="bg-white rounded-xl border border-bakery-200/70 px-3 py-2.5 text-[11px] text-stone-500">
                   Tidak ada Pre-Order aktif. Anda tetap bisa menjalankan produksi untuk stok etalase.
@@ -243,6 +327,7 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                   {activePOs.map((po) => {
                     const poItems = sanitizeOrderItems(po.items);
                     const checked = selectedPoIds.includes(po.id);
+                    const groupName = normalizeProductionGroup(po.productionGroup);
                     const { producedByProduct, allDone } = getPOProductionProgress(
                       po,
                       safeProductions,
@@ -273,6 +358,9 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                           <div className="min-w-0">
                             <p className="text-xs font-bold text-stone-900 truncate">
                               {po.id} · {safeText(po.customer, 'Pelanggan')}
+                              {groupName && (
+                                <span className="text-bakery-700"> · {groupName}</span>
+                              )}
                             </p>
                             <p className="text-[11px] text-stone-500 truncate">
                               Ambil: {safeText(po.dueDate, '-')} · {safeText(po.status, 'Menunggu')} ·{' '}
@@ -292,6 +380,40 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                       </label>
                     );
                   })}
+                </div>
+              )}
+
+              {selectedPOs.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <input
+                    type="text"
+                    list="prod-quick-group-options"
+                    aria-label="Kelompokkan PO terpilih ke kloter"
+                    value={quickGroupInput}
+                    onChange={(e) => setQuickGroupInput(e.target.value)}
+                    placeholder="Simpan pilihan ini ke kloter (misal: Kloter Sore)..."
+                    className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg border border-bakery-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                  />
+                  <datalist id="prod-quick-group-options">
+                    {groupPresets.map((g) => (
+                      <option key={g} value={g} />
+                    ))}
+                  </datalist>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = normalizeProductionGroup(quickGroupInput);
+                      if (!clean) {
+                        onNotify('Isi nama kloter terlebih dahulu.', 'error');
+                        return;
+                      }
+                      onAssignGroup(selectedPoIds, clean);
+                      setQuickGroupInput('');
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-bakery-300 hover:bg-bakery-100 text-bakery-900 text-xs font-bold whitespace-nowrap shrink-0"
+                  >
+                    Simpan Kloter ({selectedPOs.length})
+                  </button>
                 </div>
               )}
 
@@ -578,6 +700,7 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                 activePOs.map((po) => {
                   const poItems = sanitizeOrderItems(po.items);
                   const isPicked = selectedPoIds.includes(po.id);
+                  const groupName = normalizeProductionGroup(po.productionGroup);
                   const { producedByProduct } = getPOProductionProgress(
                     po,
                     safeProductions,
@@ -595,9 +718,12 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                           <p className="text-xs font-bold text-stone-900 truncate">
                             {po.id} — {safeText(po.customer, 'Pelanggan')}
                           </p>
-                          <p className="text-[11px] text-bakery-700 font-medium">
+                          <p className="text-[11px] text-bakery-700 font-medium truncate">
                             Ambil: {safeText(po.dueDate, '-')} ·{' '}
                             <span className="text-stone-500">{safeText(po.status, 'Menunggu')}</span>
+                            {groupName && (
+                              <span className="text-amber-800 font-bold"> · {groupName}</span>
+                            )}
                           </p>
                         </div>
                         <button

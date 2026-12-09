@@ -40,6 +40,7 @@ export const DataBackupView: React.FC<DataBackupViewProps> = ({
     { label: 'Bahan Baku', value: state.ingredients.length },
     { label: 'Pre-Order (PO)', value: state.preorders.length },
     { label: 'Transaksi Kasir', value: state.sales.length },
+    { label: 'Pelanggan (CRM)', value: state.customers.length },
     { label: 'Batch Produksi', value: state.productions.length },
     { label: 'Mutasi Arus Kas', value: state.cashflow.length },
     { label: 'Nota Belanja', value: state.purchases.length },
@@ -166,8 +167,8 @@ export const DataBackupView: React.FC<DataBackupViewProps> = ({
           <p className="font-bold">Isi File Cadangan Lengkap:</p>
           <p className="text-[11px] text-bakery-800">
             Satu file backup mencakup seluruh data produk, resep BOM, bahan baku, nota belanja,
-            batch produksi, Pre-Order &amp; riwayat bayar, transaksi POS, arus kas, aset, profil
-            toko, serta kode QRIS &amp; format struk thermal.
+            batch produksi, Pre-Order &amp; riwayat bayar, transaksi POS, database pelanggan CRM,
+            arus kas, aset, profil toko, serta kode QRIS &amp; format struk thermal.
           </p>
         </div>
       </div>

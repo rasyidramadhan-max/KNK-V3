@@ -1,12 +1,22 @@
-import React, { useState } from 'react';
-import { Check, Pencil, Printer, RotateCcw, Search, ShoppingBag, X } from 'lucide-react';
-import type { OrderLineItem, PaymentMethod, Product, Sale } from '../../types/erp';
+import React, { useMemo, useState } from 'react';
+import { Check, MessageCircle, Pencil, Printer, RotateCcw, Search, ShoppingBag, X } from 'lucide-react';
+import type { BrandConfig, CustomerRecord, OrderLineItem, PaymentMethod, PreOrder, Product, Sale } from '../../types/erp';
+import {
+  buildSaleWhatsAppMessage,
+  buildWhatsAppUrl,
+  deriveCustomerSummaries,
+  resolveCustomerPhone,
+} from '../../utils/crmLogic';
 import { calculateCartTotals } from '../../utils/erpLogic';
 import { formatDate, formatRupiah, getProductFallbackImage } from '../../utils/format';
+import { CustomerAutocomplete } from '../common/CustomerAutocomplete';
 
 interface POSViewProps {
   products: Product[];
   sales: Sale[];
+  preorders: PreOrder[];
+  customers: CustomerRecord[];
+  brand: BrandConfig;
   cart: OrderLineItem[];
   isMobileMode: boolean;
   onAddToCart: (productId: string) => void;
@@ -16,6 +26,7 @@ interface POSViewProps {
   onPrintSale: (sale: Sale) => void;
   onCheckout: (params: {
     customer: string;
+    customerPhone?: string;
     payment: PaymentMethod;
     discount: number;
     shippingFee: number;
@@ -28,6 +39,9 @@ const CATEGORIES = ['Semua', 'Roti', 'Pastry', 'Kue', 'Minuman'];
 export const POSView: React.FC<POSViewProps> = ({
   products,
   sales,
+  preorders,
+  customers,
+  brand,
   cart,
   isMobileMode,
   onAddToCart,
@@ -40,12 +54,18 @@ export const POSView: React.FC<POSViewProps> = ({
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('Semua');
   const [customer, setCustomer] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
   const [discount, setDiscount] = useState('0');
   const [shippingFee, setShippingFee] = useState('0');
   const [payment, setPayment] = useState<PaymentMethod>('Tunai');
   const [cashReceived, setCashReceived] = useState('');
   const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
   const [editingPriceValue, setEditingPriceValue] = useState('');
+
+  const customerSummaries = useMemo(
+    () => deriveCustomerSummaries(customers, sales, preorders),
+    [customers, sales, preorders]
+  );
 
   const startEditingPrice = (item: OrderLineItem) => {
     setEditingPriceId(item.id);
@@ -76,6 +96,7 @@ export const POSView: React.FC<POSViewProps> = ({
   const handleCheckout = () => {
     const success = onCheckout({
       customer,
+      customerPhone,
       payment,
       discount: totals.discount,
       shippingFee: totals.shippingFee,
@@ -83,6 +104,7 @@ export const POSView: React.FC<POSViewProps> = ({
     });
     if (success) {
       setCustomer('');
+      setCustomerPhone('');
       setDiscount('0');
       setShippingFee('0');
       setCashReceived('');
@@ -330,18 +352,39 @@ export const POSView: React.FC<POSViewProps> = ({
           </div>
 
           <div className="space-y-2.5 pt-3 border-t border-stone-100 text-xs">
-            <div>
-              <label htmlFor="pos-customer" className="block text-stone-500 font-semibold mb-1">
-                Nama Pelanggan
-              </label>
-              <input
-                id="pos-customer"
-                type="text"
-                value={customer}
-                onChange={(e) => setCustomer(e.target.value)}
-                placeholder="Pelanggan Umum"
-                className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs focus:outline-none focus:ring-2 focus:ring-bakery-500"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="pos-customer" className="block text-stone-500 font-semibold mb-1">
+                  Nama Pelanggan
+                </label>
+                <CustomerAutocomplete
+                  id="pos-customer"
+                  value={customer}
+                  onChange={setCustomer}
+                  onSelectCustomer={(picked) => {
+                    setCustomer(picked.name);
+                    if (picked.phone) setCustomerPhone(picked.phone);
+                  }}
+                  summaries={customerSummaries}
+                  placeholder="Pelanggan Umum / ketik nama..."
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="pos-customer-phone"
+                  className="block text-stone-500 font-semibold mb-1"
+                >
+                  No. WhatsApp (Opsional)
+                </label>
+                <input
+                  id="pos-customer-phone"
+                  type="text"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  placeholder="0812..."
+                  className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-bakery-500"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -448,30 +491,50 @@ export const POSView: React.FC<POSViewProps> = ({
             <div className="pt-3 border-t border-stone-100 space-y-2">
               <p className="text-[11px] font-bold text-stone-500">Faktur Terakhir (Cetak Ulang)</p>
               <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                {sales.slice(0, 4).map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between gap-2 bg-stone-50 rounded-xl px-2.5 py-1.5 text-[11px] tabular-nums"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold text-stone-800 truncate">
-                        {s.id} · {s.customer}
-                      </p>
-                      <p className="text-[10px] text-stone-500">
-                        {formatRupiah(s.total)} · {formatDate(s.date)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onPrintSale(s)}
-                      aria-label={`Cetak faktur ${s.id}`}
-                      className="px-2 py-1 rounded-lg bg-white border border-stone-200 hover:bg-stone-100 text-stone-700 font-semibold inline-flex items-center gap-1 shrink-0"
+                {sales.slice(0, 4).map((s) => {
+                  const phone = resolveCustomerPhone(customers, s.customerPhone, s.customer);
+                  const waUrl = phone
+                    ? buildWhatsAppUrl(phone, buildSaleWhatsAppMessage(s, brand))
+                    : '';
+                  return (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-2 bg-stone-50 rounded-xl px-2.5 py-1.5 text-[11px] tabular-nums"
                     >
-                      <Printer className="w-3 h-3" />
-                      <span>Cetak</span>
-                    </button>
-                  </div>
-                ))}
+                      <div className="min-w-0">
+                        <p className="font-bold text-stone-800 truncate">
+                          {s.id} · {s.customer}
+                        </p>
+                        <p className="text-[10px] text-stone-500">
+                          {formatRupiah(s.total)} · {formatDate(s.date)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {waUrl && (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Kirim struk ${s.id} ke WhatsApp`}
+                            className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            <span>WA</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onPrintSale(s)}
+                          aria-label={`Cetak faktur ${s.id}`}
+                          className="px-2 py-1 rounded-lg bg-white border border-stone-200 hover:bg-stone-100 text-stone-700 font-semibold inline-flex items-center gap-1"
+                        >
+                          <Printer className="w-3 h-3" />
+                          <span>Cetak</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

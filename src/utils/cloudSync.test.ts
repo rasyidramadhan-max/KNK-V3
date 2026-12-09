@@ -48,6 +48,7 @@ function makeSampleState(): AppState {
     productions: [],
     preorders: [],
     sales: [],
+    customers: [],
     cashflow: [],
     assets: [
       {
@@ -158,7 +159,29 @@ test('mergeCloudPayloadIntoState sanitizes numeric PO IDs and date values from G
           payments: [],
         },
       ],
-      sales: [],
+      sales: [
+        {
+          id: 'INV-900',
+          date: '2026-12-06T09:00:00.000Z',
+          customer: 'Ibu Melati',
+          customerPhone: '081234567890',
+          payment: 'QRIS',
+          subtotal: 25000,
+          discount: 0,
+          total: 25000,
+          items: [],
+        },
+      ],
+      customers: [
+        {
+          id: 'CUS-900',
+          name: 'Ibu Melati',
+          phone: '081234567890',
+          note: 'Langganan',
+          createdAt: '2026-12-06T00:00:00.000Z',
+          updatedAt: '2026-12-06T00:00:00.000Z',
+        },
+      ],
       cashflow: [],
       assets: [],
       ingredientMovements: [
@@ -185,6 +208,9 @@ test('mergeCloudPayloadIntoState sanitizes numeric PO IDs and date values from G
   assert.equal(res.state.preorders[0].id, '1001');
   assert.equal(res.state.preorders[0].customer, '12345');
   assert.equal(res.state.preorders[0].phone, '812345678');
+  assert.equal(res.state.sales[0].customerPhone, '081234567890');
+  assert.equal(res.state.customers.length, 1);
+  assert.equal(res.state.customers[0].name, 'Ibu Melati');
   assert.equal(res.state.productions[0].poId, '1001');
   assert.equal(res.state.ingredientMovements.length, 1);
   assert.equal(res.state.ingredientMovements[0].type, 'keluar');

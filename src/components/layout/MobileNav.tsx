@@ -3,6 +3,7 @@ import {
   Building2,
   CalendarDays,
   Cloud,
+  Contact,
   CreditCard,
   Database,
   Flame,
@@ -50,6 +51,7 @@ const MORE_MENU_TABS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'settlement', label: 'Pelunasan PO', subtitle: 'Tagihan & cicilan', icon: CreditCard },
+  { id: 'customers', label: 'Pelanggan (CRM)', subtitle: 'Riwayat & tagih WA', icon: Contact },
   { id: 'products', label: 'Katalog Produk', subtitle: 'Harga, stok & foto', icon: Package },
   { id: 'ingredients', label: 'Bahan & Nota', subtitle: 'Stok dapur & belanja', icon: ReceiptText },
   { id: 'cashflow', label: 'Arus Kas', subtitle: 'Masuk, keluar & CSV', icon: Wallet },

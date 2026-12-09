@@ -1,4 +1,5 @@
 import type { AppState } from '../types/erp';
+import { syncCustomersFromTransactions } from '../utils/crmLogic';
 import { getIngredientFallbackImage, getProductFallbackImage } from '../utils/format';
 import { SEED_IMAGES } from './seedImages';
 
@@ -175,6 +176,7 @@ export function getDefaultState(): AppState {
         total: 390000,
         paidAmount: 150000,
         note: 'Dikemas box isi 6, tambah kartu ucapan',
+        productionGroup: 'Kloter Pagi',
         items: [
           { id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 10 },
           { id: 'PRD-03', name: 'Cinnamon Roll Cream Cheese', price: 25000, qty: 6 },
@@ -193,6 +195,7 @@ export function getDefaultState(): AppState {
         total: 430000,
         paidAmount: 430000,
         note: 'Snack rapat jam 09.00 pagi',
+        productionGroup: 'Kloter Pagi',
         items: [
           { id: 'PRD-04', name: 'Pain au Chocolat', price: 27000, qty: 10 },
           { id: 'PRD-06', name: 'Es Kopi Susu Gula Aren', price: 18000, qty: 8 },
@@ -301,5 +304,62 @@ export function getDefaultState(): AppState {
         location: 'Dapur Utama',
       },
     ],
+    customers: syncCustomersFromTransactions(
+      [],
+      [
+        {
+          id: 'INV-1001',
+          date: earlier,
+          customer: 'Budi Santoso',
+          payment: 'QRIS',
+          subtotal: 93000,
+          discount: 0,
+          total: 93000,
+          items: [
+            { id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 2 },
+            { id: 'PRD-05', name: 'Burnt Basque Cheesecake', price: 45000, qty: 1 },
+          ],
+        },
+      ],
+      [
+        {
+          id: 'PO-202601',
+          orderDate: yesterday,
+          dueDate: tomorrowStr,
+          customer: 'Ibu Melati',
+          phone: '081234567890',
+          status: 'Menunggu',
+          subtotal: 390000,
+          discount: 0,
+          total: 390000,
+          paidAmount: 150000,
+          note: 'Dikemas box isi 6, tambah kartu ucapan',
+          items: [
+            { id: 'PRD-01', name: 'Butter Croissant', price: 24000, qty: 10 },
+            { id: 'PRD-03', name: 'Cinnamon Roll Cream Cheese', price: 25000, qty: 6 },
+          ],
+          payments: [{ date: yesterday, amount: 150000, method: 'Transfer', type: 'DP Awal' }],
+        },
+        {
+          id: 'PO-202602',
+          orderDate: earlier,
+          dueDate: tomorrowStr,
+          customer: 'PT Maju Bersama',
+          phone: '081398765432',
+          status: 'Diproses',
+          subtotal: 430000,
+          discount: 0,
+          total: 430000,
+          paidAmount: 430000,
+          note: 'Snack rapat jam 09.00 pagi',
+          items: [
+            { id: 'PRD-04', name: 'Pain au Chocolat', price: 27000, qty: 10 },
+            { id: 'PRD-06', name: 'Es Kopi Susu Gula Aren', price: 18000, qty: 8 },
+          ],
+          payments: [{ date: earlier, amount: 430000, method: 'QRIS', type: 'Lunas di Awal' }],
+        },
+      ],
+      earlier
+    ),
   };
 }

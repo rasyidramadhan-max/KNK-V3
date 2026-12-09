@@ -55,6 +55,7 @@ export function mergeCloudPayloadIntoState(
   const hasAssets = Array.isArray(data.assets) && data.assets.length > 0;
   const hasIngredientMovements =
     Array.isArray(data.ingredientMovements) && data.ingredientMovements.length > 0;
+  const hasCustomers = Array.isArray(data.customers) && data.customers.length > 0;
 
   const isSheetEmpty =
     !hasBrand &&
@@ -64,7 +65,8 @@ export function mergeCloudPayloadIntoState(
     !hasPreorders &&
     !hasSales &&
     !hasCashflow &&
-    !hasAssets;
+    !hasAssets &&
+    !hasCustomers;
 
   if (isSheetEmpty) {
     return { state: currentState, isSheetEmpty: true };
@@ -77,6 +79,7 @@ export function mergeCloudPayloadIntoState(
     ingredients: hasIngredients ? defaults.ingredients : currentState.ingredients,
     ingredientMovements: currentState.ingredientMovements || [],
     assets: hasAssets ? defaults.assets : currentState.assets,
+    customers: currentState.customers || [],
   };
 
   const mergedCandidate: Partial<AppState> = {
@@ -92,6 +95,7 @@ export function mergeCloudPayloadIntoState(
     sales: Array.isArray(data.sales) ? data.sales : [],
     cashflow: Array.isArray(data.cashflow) ? data.cashflow : [],
     assets: hasAssets ? data.assets : currentState.assets,
+    ...(hasCustomers ? { customers: data.customers } : {}),
   };
 
   return {

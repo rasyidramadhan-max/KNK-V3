@@ -3,6 +3,7 @@ export type TabId =
   | 'pos'
   | 'preorder'
   | 'settlement'
+  | 'customers'
   | 'production'
   | 'products'
   | 'ingredients'
@@ -129,12 +130,14 @@ export interface PreOrder {
   payments: POPayment[];
   stockDeducted?: boolean;
   stockDeductedItems?: Record<string, number>;
+  productionGroup?: string;
 }
 
 export interface Sale {
   id: string;
   date: string;
   customer: string;
+  customerPhone?: string;
   payment: PaymentMethod | string;
   subtotal: number;
   discount: number;
@@ -184,6 +187,15 @@ export interface Asset {
   location: string;
 }
 
+export interface CustomerRecord {
+  id: string;
+  name: string;
+  phone: string;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppState {
   brand: BrandConfig;
   products: Product[];
@@ -195,6 +207,7 @@ export interface AppState {
   sales: Sale[];
   cashflow: CashflowEntry[];
   assets: Asset[];
+  customers: CustomerRecord[];
 }
 
 export interface ReceiptData {
