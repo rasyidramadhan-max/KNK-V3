@@ -2,10 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Flame,
   Layers,
   MessageCircle,
+  Package,
   Pencil,
   Printer,
   X,
@@ -17,6 +20,7 @@ import {
   resolveCustomerPhone,
 } from '../../utils/crmLogic';
 import {
+  buildPOItemsRecapText,
   extractProductionGroupNames,
   formatKloterFromDate,
   getPOProductionProgress,
@@ -24,6 +28,7 @@ import {
   parseDateFromKloter,
   safeText,
   sanitizeOrderItems,
+  summarizePOItemQuantities,
 } from '../../utils/erpLogic';
 import { formatRupiah } from '../../utils/format';
 
@@ -80,6 +85,7 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
   const [batchGroupDate, setBatchGroupDate] = useState(todayYmd);
   const [editingGroupPoId, setEditingGroupPoId] = useState<string | null>(null);
   const [inlineGroupDate, setInlineGroupDate] = useState(todayYmd);
+  const [showItemRecap, setShowItemRecap] = useState(true);
 
   const safePreorders = useMemo(
     () =>
@@ -151,6 +157,27 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
       )
       .map((entry) => entry.poId);
   }, [groupFilter, normalizedEntries]);
+
+  const isSelectionRecap = selectedPOs.length > 0;
+  const itemRecapSummary = useMemo(() => {
+    const sourcePOs = isSelectionRecap ? selectedPOs : filteredEntries.map((e) => e.po);
+    return summarizePOItemQuantities(sourcePOs, {
+      excludeCancelled: isSelectionRecap ? false : statusFilter !== 'Dibatalkan',
+    });
+  }, [filteredEntries, isSelectionRecap, selectedPOs, statusFilter]);
+
+  const recapCustomerNames = useMemo(() => {
+    if (!isSelectionRecap) return '';
+    return selectedPOs
+      .map((po) => safeText(po.customer, 'Pelanggan').trim() || 'Pelanggan')
+      .join(' + ');
+  }, [isSelectionRecap, selectedPOs]);
+
+  const recapTitle = isSelectionRecap
+    ? `Rekap Item ${selectedPOs.length} PO Terpilih`
+    : groupFilter !== 'all' && groupFilter !== UNGROUPED_FILTER
+      ? `Rekap Item Kloter ${groupFilter}`
+      : 'Rekap Jumlah Item Pre-Order';
 
   const toggleSelectPO = (poId: string) => {
     setSelectedIds((prev) =>
@@ -282,11 +309,13 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                 {selectedPOs.length > 0 ? (
                   <>
                     <strong className="text-stone-900">{selectedPOs.length} faktur dipilih</strong>
+                    {' · '}
+                    <strong className="text-bakery-700">{itemRecapSummary.totalPcs} pcs</strong>
                     {' · Total '}
                     <strong className="text-stone-900">{formatRupiah(selectedTotal)}</strong>
                   </>
                 ) : (
-                  'Centang beberapa PO untuk kelompokkan kloter produksi atau cetak barengan'
+                  'Centang beberapa PO (mis. Evita + Ci Natch) untuk menjumlahkan item, atur kloter, atau cetak barengan'
                 )}
               </span>
             </div>
@@ -375,6 +404,109 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
         </div>
       )}
 
+      {itemRecapSummary.poCount > 0 && itemRecapSummary.items.length > 0 && (
+        <section
+          aria-label="Rekap Jumlah Item Pre-Order"
+          className={`rounded-2xl border p-3.5 sm:p-4 space-y-3 transition ${
+            isSelectionRecap
+              ? 'bg-amber-50/50 border-amber-200'
+              : 'bg-white border-stone-200/80'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Package className="w-4 h-4 text-bakery-600 shrink-0" />
+                <h3 className="font-bold text-stone-900 text-xs sm:text-sm">
+                  {recapTitle}
+                </h3>
+                <span className="text-xs font-extrabold text-bakery-700 tabular-nums">
+                  · Total {itemRecapSummary.totalPcs} pcs ({itemRecapSummary.variantCount} produk)
+                </span>
+              </div>
+              <p className="text-[11px] text-stone-500 mt-0.5 truncate">
+                {isSelectionRecap
+                  ? `Gabungan orderan: ${recapCustomerNames}`
+                  : `Total gabungan dari ${itemRecapSummary.poCount} PO aktif yang tampil. Centang beberapa PO di bawah untuk hitung orderan tertentu saja.`}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const text = buildPOItemsRecapText(
+                    itemRecapSummary,
+                    isSelectionRecap && recapCustomerNames
+                      ? `${recapTitle} (${recapCustomerNames})`
+                      : recapTitle
+                  );
+                  if (navigator.clipboard?.writeText) {
+                    void navigator.clipboard
+                      .writeText(text)
+                      .then(() =>
+                        onNotify?.('Rekap jumlah item PO berhasil disalin!', 'success')
+                      )
+                      .catch(() => onNotify?.('Gagal menyalin rekap item PO.', 'error'));
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-[11px] font-semibold text-stone-700 transition whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Salin Rekap</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowItemRecap((prev) => !prev)}
+                aria-expanded={showItemRecap}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-[11px] font-semibold text-stone-600 transition whitespace-nowrap"
+              >
+                {showItemRecap ? (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    <span>Tutup</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    <span>Lihat ({itemRecapSummary.variantCount})</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {showItemRecap && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 tabular-nums">
+              {itemRecapSummary.items.map((item) => {
+                const visibleBreakdown = item.breakdown.slice(0, 4);
+                const hiddenCount = Math.max(0, item.breakdown.length - visibleBreakdown.length);
+                const fullBreakdownLabel = item.breakdown
+                  .map((b) => `${b.customer} x${b.qty}`)
+                  .join(' · ');
+                return (
+                  <div
+                    key={item.key}
+                    title={fullBreakdownLabel}
+                    className="rounded-xl border border-stone-200/80 bg-white px-3 py-2 flex items-start justify-between gap-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-xs text-stone-900 truncate">{item.name}</p>
+                      <p className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                        {visibleBreakdown.map((b) => `${b.customer} (${b.qty})`).join(' + ')}
+                        {hiddenCount > 0 ? ` +${hiddenCount} PO lain` : ''}
+                      </p>
+                    </div>
+                    <span className="font-extrabold text-sm text-bakery-700 whitespace-nowrap shrink-0">
+                      {item.totalQty} pcs
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       <div className={`grid gap-3 sm:gap-4 ${isMobileMode ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'}`}>
         {filteredEntries.length === 0 ? (
           <div className="col-span-full py-10 text-center text-xs text-stone-400 bg-white rounded-2xl border border-stone-200">
@@ -446,7 +578,9 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                       <span className="text-bakery-700 font-semibold">Ambil: {poDueDate}</span>
                       <span className="text-stone-300">&middot;</span>
                       {stockDeducted ? (
-                        <span className="font-bold text-emerald-700">Stok Terpotong ✓</span>
+                        <span className="font-bold text-emerald-700">
+                          Stok Terpotong ✓ · {totalOrderedPcs} pcs
+                        </span>
                       ) : (
                         !isCancelled && (
                           <span className="font-semibold text-stone-600">
@@ -542,14 +676,20 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                   {poItems.length === 0 ? (
                     <p className="text-[11px] text-stone-400">Belum ada rincian item.</p>
                   ) : (
-                    poItems.map((it, idx) => (
-                      <div key={`${it.id || 'item'}-${idx}`} className="flex justify-between">
-                        <span>
-                          {it.name} x{it.qty}
-                        </span>
-                        <span className="font-semibold">{formatRupiah(it.price * it.qty)}</span>
+                    <>
+                      {poItems.map((it, idx) => (
+                        <div key={`${it.id || 'item'}-${idx}`} className="flex justify-between">
+                          <span>
+                            {it.name} x{it.qty}
+                          </span>
+                          <span className="font-semibold">{formatRupiah(it.price * it.qty)}</span>
+                        </div>
+                      ))}
+                      <div className="flex justify-between items-center text-[11px] text-stone-600 pt-1.5 mt-1 border-t border-stone-200/70">
+                        <span>Jumlah Item ({poItems.length} produk)</span>
+                        <span className="font-bold text-stone-900">{totalOrderedPcs} pcs</span>
                       </div>
-                    ))
+                    </>
                   )}
                   {Number(po.discount) > 0 && (
                     <div className="flex justify-between text-rose-600 pt-1 border-t border-stone-200/70">

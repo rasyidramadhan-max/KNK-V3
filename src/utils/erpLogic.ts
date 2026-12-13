@@ -1887,6 +1887,124 @@ export function aggregateMultiplePOItems(
   };
 }
 
+export interface POItemBreakdown {
+  poId: string;
+  customer: string;
+  qty: number;
+}
+
+export interface POAggregatedItemSummary {
+  key: string;
+  productId: string;
+  name: string;
+  totalQty: number;
+  poCount: number;
+  totalRevenue: number;
+  breakdown: POItemBreakdown[];
+}
+
+export interface POItemsAggregateResult {
+  poCount: number;
+  totalPcs: number;
+  variantCount: number;
+  items: POAggregatedItemSummary[];
+}
+
+export function summarizePOItemQuantities(
+  preorders: PreOrder[],
+  options?: { excludeCancelled?: boolean }
+): POItemsAggregateResult {
+  const safePreorders = Array.isArray(preorders)
+    ? preorders.filter((p): p is PreOrder => Boolean(p && typeof p === 'object'))
+    : [];
+  const excludeCancelled = options?.excludeCancelled !== false;
+
+  const itemMap = new Map<string, POAggregatedItemSummary>();
+  let poCount = 0;
+
+  for (const po of safePreorders) {
+    const status = safeText(po.status, 'Menunggu') || 'Menunggu';
+    if (excludeCancelled && status === 'Dibatalkan') continue;
+
+    poCount += 1;
+    const poId = safeText(po.id, '').trim() || `PO-${poCount}`;
+    const customer = safeText(po.customer, 'Pelanggan').trim() || 'Pelanggan';
+    const poItems = sanitizeOrderItems(po.items);
+
+    const perPoMap = new Map<string, { productId: string; name: string; qty: number; revenue: number }>();
+    for (const it of poItems) {
+      const qty = Number(it.qty) || 0;
+      if (qty <= 0) continue;
+      const productId = safeText(it.id, '').trim();
+      const name = safeText(it.name, 'Produk').trim() || 'Produk';
+      const key = productId || `name:${name.toLowerCase()}`;
+      const revenue = Math.round((Number(it.price) || 0) * qty);
+
+      const prev = perPoMap.get(key);
+      if (prev) {
+        prev.qty += qty;
+        prev.revenue += revenue;
+      } else {
+        perPoMap.set(key, { productId, name, qty, revenue });
+      }
+    }
+
+    for (const [key, line] of perPoMap.entries()) {
+      let entry = itemMap.get(key);
+      if (!entry) {
+        entry = {
+          key,
+          productId: line.productId,
+          name: line.name,
+          totalQty: 0,
+          poCount: 0,
+          totalRevenue: 0,
+          breakdown: [],
+        };
+        itemMap.set(key, entry);
+      }
+      entry.totalQty += line.qty;
+      entry.totalRevenue += line.revenue;
+      entry.poCount += 1;
+      entry.breakdown.push({
+        poId,
+        customer,
+        qty: line.qty,
+      });
+    }
+  }
+
+  const items = Array.from(itemMap.values()).sort(
+    (a, b) => b.totalQty - a.totalQty || a.name.localeCompare(b.name, 'id')
+  );
+  const totalPcs = items.reduce((sum, it) => sum + it.totalQty, 0);
+
+  return {
+    poCount,
+    totalPcs,
+    variantCount: items.length,
+    items,
+  };
+}
+
+export function buildPOItemsRecapText(
+  summary: POItemsAggregateResult,
+  title = 'Rekap Jumlah Item Pre-Order'
+): string {
+  const cleanTitle = safeText(title, 'Rekap Jumlah Item Pre-Order').trim();
+  if (!summary || summary.items.length === 0) {
+    return `${cleanTitle}\nBelum ada item Pre-Order.`;
+  }
+
+  const lines: string[] = [];
+  lines.push(`*${cleanTitle}* (${summary.poCount} PO · Total ${summary.totalPcs} pcs)`);
+  for (const item of summary.items) {
+    const breakdownText = item.breakdown.map((b) => `${b.customer} x${b.qty}`).join(', ');
+    lines.push(`- ${item.name}: *${item.totalQty} pcs*${breakdownText ? ` (${breakdownText})` : ''}`);
+  }
+  return lines.join('\n');
+}
+
 export interface POProductionGroupSummary {
   groupName: string;
   poIds: string[];

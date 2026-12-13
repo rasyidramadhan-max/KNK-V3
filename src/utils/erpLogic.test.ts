@@ -13,6 +13,7 @@ import {
   buildBackupFilename,
   buildCashflowCSV,
   buildCookingScheduleWhatsAppMessage,
+  buildPOItemsRecapText,
   buildWhatsAppTextShareUrl,
   calculateBOMCost,
   calculateCartTotals,
@@ -47,6 +48,7 @@ import {
   sanitizePreOrderRecord,
   sanitizeProductionBatchRecord,
   summarizeCookingSchedule,
+  summarizePOItemQuantities,
   summarizePOProductionGroups,
   summarizeSettlementByKloter,
   updateCartItemPrice,
@@ -1552,4 +1554,69 @@ test('createCashflowEntry, updateCashflowEntry, and deleteCashflowEntry edit/rem
 
   // Missing delete returns error cleanly
   assert.equal(deleteCashflowEntry(deleted.cashflow, 'CF-NON-EXISTENT').ok, false);
+});
+
+test('summarizePOItemQuantities sums product quantities across multiple POs (e.g. Evita + Ci Natch) and builds recap text', () => {
+  const base = createFixtureState();
+  const poEvita: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-EVITA',
+    customer: 'Evita',
+    status: 'Menunggu',
+    items: [
+      { id: 'PRD-SB-ORI', name: 'Salt Bread Ori', price: 18000, qty: 2 },
+      { id: 'PRD-SB-CHOCO', name: 'Salt Bread Choco', price: 22000, qty: 1 },
+    ],
+  };
+  const poCiNatch: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-CINATCH',
+    customer: 'Ci Natch',
+    status: 'Diproses',
+    items: [
+      { id: 'PRD-SB-ORI', name: 'Salt Bread Ori', price: 18000, qty: 3 },
+      { id: 'PRD-SB-CHOCO', name: 'Salt Bread Choco', price: 22000, qty: 2 },
+      { id: '', name: 'Brioche Loaf', price: 35000, qty: 1 },
+    ],
+  };
+  const poCancelled: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-BATAL',
+    customer: 'Batal',
+    status: 'Dibatalkan',
+    items: [{ id: 'PRD-SB-ORI', name: 'Salt Bread Ori', price: 18000, qty: 10 }],
+  };
+
+  // Default excludes cancelled POs
+  const activeSummary = summarizePOItemQuantities([poEvita, poCiNatch, poCancelled]);
+  assert.equal(activeSummary.poCount, 2);
+  assert.equal(activeSummary.totalPcs, 9);
+  assert.equal(activeSummary.variantCount, 3);
+
+  assert.equal(activeSummary.items[0].name, 'Salt Bread Ori');
+  assert.equal(activeSummary.items[0].totalQty, 5); // 2 + 3
+  assert.equal(activeSummary.items[0].poCount, 2);
+  assert.deepEqual(
+    activeSummary.items[0].breakdown.map((b) => `${b.customer}:${b.qty}`),
+    ['Evita:2', 'Ci Natch:3']
+  );
+
+  assert.equal(activeSummary.items[1].name, 'Salt Bread Choco');
+  assert.equal(activeSummary.items[1].totalQty, 3); // 1 + 2
+
+  assert.equal(activeSummary.items[2].name, 'Brioche Loaf');
+  assert.equal(activeSummary.items[2].totalQty, 1);
+
+  // Explicit include cancelled when user specifically selects or filters cancelled
+  const withCancelled = summarizePOItemQuantities([poEvita, poCancelled], {
+    excludeCancelled: false,
+  });
+  assert.equal(withCancelled.poCount, 2);
+  assert.equal(withCancelled.items[0].totalQty, 12);
+
+  // Recap text formatting
+  const recapText = buildPOItemsRecapText(activeSummary, 'Rekap Item PO Terpilih');
+  assert.ok(recapText.includes('*Rekap Item PO Terpilih* (2 PO · Total 9 pcs)'));
+  assert.ok(recapText.includes('Salt Bread Ori: *5 pcs* (Evita x2, Ci Natch x3)'));
+  assert.ok(recapText.includes('Salt Bread Choco: *3 pcs* (Evita x1, Ci Natch x2)'));
 });
