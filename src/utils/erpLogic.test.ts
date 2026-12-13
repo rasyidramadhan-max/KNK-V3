@@ -24,10 +24,13 @@ import {
   computeIngredientMetrics,
   computeProfitLossMetrics,
   createBackupBundle,
+  createCashflowEntry,
+  deleteCashflowEntry,
   extractProductionGroupNames,
   executeProductionBatch,
   formatKloterDateLabel,
   formatKloterFromDate,
+  getCashflowDateInputValue,
   getIngredientStockValue,
   getPOProductionProgress,
   isDividendCategory,
@@ -36,6 +39,7 @@ import {
   parseBackupPayload,
   parseDateFromKloter,
   parsePOIds,
+  resolveEditedCashflowDate,
   resolveShippingFee,
   rollbackProductionBatch,
   safeParseArray,
@@ -46,6 +50,7 @@ import {
   summarizePOProductionGroups,
   summarizeSettlementByKloter,
   updateCartItemPrice,
+  updateCashflowEntry,
   updateExistingPO,
 } from './erpLogic';
 import { formatDate } from './format';
@@ -1401,6 +1406,150 @@ test('summarizeSettlementByKloter groups active POs by kloter with totals, paid 
   assert.equal(groups[2].remainingAmount, 0);
 });
 
+test('createCashflowEntry, updateCashflowEntry, and deleteCashflowEntry edit/remove entries cleanly and update dashboard & profit-loss metrics', () => {
+  const base: AppState = { ...createFixtureState(), cashflow: [] };
 
+  // 1) Create manual expense
+  const created = createCashflowEntry(base.cashflow, {
+    id: 'CF-NEW-1',
+    type: 'keluar',
+    category: 'Operasional Lainnya',
+    amount: 50000,
+    note: 'Salah ketik listrik',
+    date: '2026-12-10',
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  assert.equal(created.cashflow.length, 1);
+  assert.equal(created.entry.amount, 50000);
+  assert.equal(getCashflowDateInputValue(created.entry.date), '2026-12-10');
 
+  // Create second entry (Dividen)
+  const createdDiv = createCashflowEntry(created.cashflow, {
+    id: 'CF-NEW-2',
+    type: 'keluar',
+    category: 'Dividen',
+    amount: 100000,
+    note: 'Bagi hasil',
+    date: '2026-12-11',
+  });
+  assert.equal(createdDiv.ok, true);
+  if (!createdDiv.ok) return;
 
+  // Reject invalid create
+  assert.equal(
+    createCashflowEntry(createdDiv.cashflow, {
+      type: 'keluar',
+      category: 'Listrik',
+      amount: 0,
+      note: 'Invalid',
+    }).ok,
+    false
+  );
+  assert.equal(
+    createCashflowEntry(createdDiv.cashflow, {
+      type: 'keluar',
+      category: '   ',
+      amount: 10000,
+      note: 'No category',
+    }).ok,
+    false
+  );
+
+  // 2) Edit CF-NEW-1: fix category, amount (50k -> 75k), note, and date (2026-12-10 -> 2026-12-12)
+  const edited = updateCashflowEntry(createdDiv.cashflow, {
+    id: 'CF-NEW-1',
+    type: 'keluar',
+    category: 'Listrik & Air',
+    amount: 75000,
+    note: 'Bayar listrik koreksi',
+    date: '2026-12-12',
+  });
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+  assert.equal(edited.cashflow.length, 2);
+  const editedItem = edited.cashflow.find((c) => c.id === 'CF-NEW-1');
+  assert.ok(editedItem);
+  assert.equal(editedItem.category, 'Listrik & Air');
+  assert.equal(editedItem.amount, 75000);
+  assert.equal(editedItem.note, 'Bayar listrik koreksi');
+  assert.equal(getCashflowDateInputValue(editedItem.date), '2026-12-12');
+
+  // Preserve original timestamp when date YMD is unchanged
+  assert.equal(
+    resolveEditedCashflowDate('2026-12-12T08:15:30.000Z', getCashflowDateInputValue('2026-12-12T08:15:30.000Z')),
+    '2026-12-12T08:15:30.000Z'
+  );
+
+  // Reject edit for missing ID or non-positive amount
+  assert.equal(
+    updateCashflowEntry(edited.cashflow, {
+      id: 'CF-MISSING',
+      type: 'masuk',
+      category: 'Setoran Modal',
+      amount: 10000,
+      note: 'Missing',
+    }).ok,
+    false
+  );
+  assert.equal(
+    updateCashflowEntry(edited.cashflow, {
+      id: 'CF-NEW-1',
+      type: 'keluar',
+      category: 'Listrik & Air',
+      amount: -500,
+      note: 'Negatif',
+    }).ok,
+    false
+  );
+
+  // Verify dashboard & profit-loss metrics reflect the edited 75k expense (Dividen excluded from operatingExpense)
+  const metricsAfterEdit = computeDashboardMetrics({ ...base, cashflow: edited.cashflow });
+  assert.equal(metricsAfterEdit.cashOut, 175000);
+  assert.equal(metricsAfterEdit.netCash, -175000);
+  assert.equal(metricsAfterEdit.profitLoss.operatingExpense, 75000);
+  assert.equal(metricsAfterEdit.profitLoss.dividendOut, 100000);
+
+  // Edit CF-NEW-1 from keluar -> masuk
+  const flipped = updateCashflowEntry(edited.cashflow, {
+    id: 'CF-NEW-1',
+    type: 'masuk',
+    category: 'Pemasukan Lainnya',
+    amount: 200000,
+    note: 'Revisi jadi uang masuk',
+    date: '2026-12-12',
+  });
+  assert.equal(flipped.ok, true);
+  if (!flipped.ok) return;
+  const metricsAfterFlip = computeDashboardMetrics({ ...base, cashflow: flipped.cashflow });
+  assert.equal(metricsAfterFlip.cashIn, 200000);
+  assert.equal(metricsAfterFlip.cashOut, 100000);
+  assert.equal(metricsAfterFlip.netCash, 100000);
+  assert.equal(metricsAfterFlip.profitLoss.operatingIncome, 200000);
+  assert.equal(metricsAfterFlip.profitLoss.operatingExpense, 0);
+
+  // 3) Delete Dividen entry and check metrics + GoPay comparison update cleanly
+  const deleted = deleteCashflowEntry(flipped.cashflow, 'CF-NEW-2');
+  assert.equal(deleted.ok, true);
+  if (!deleted.ok) return;
+  assert.equal(deleted.removed.id, 'CF-NEW-2');
+  assert.equal(deleted.cashflow.length, 1);
+
+  const metricsAfterDelete = computeDashboardMetrics({ ...base, cashflow: deleted.cashflow });
+  assert.equal(metricsAfterDelete.cashIn, 200000);
+  assert.equal(metricsAfterDelete.cashOut, 0);
+  assert.equal(metricsAfterDelete.netCash, 200000);
+
+  const gopayAfterDelete = computeGopayComparison({
+    sales: [],
+    preorders: [],
+    cashflow: deleted.cashflow,
+    gopayInput: 200000,
+    period: 'all',
+  });
+  assert.equal(gopayAfterDelete.systemTotal, 200000);
+  assert.equal(gopayAfterDelete.status, 'matched');
+
+  // Missing delete returns error cleanly
+  assert.equal(deleteCashflowEntry(deleted.cashflow, 'CF-NON-EXISTENT').ok, false);
+});

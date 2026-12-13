@@ -94,6 +94,22 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'guard-pwa-dev-sw-hmr',
+        apply: 'serve',
+        transform(code: string, id: string) {
+          if (id.includes('pwa-entry-point-loaded')) {
+            return {
+              code: code.replace(
+                /import\.meta\.hot\.send\([^)]*\);?/g,
+                '/* guarded: SW registration is handled via virtual:pwa-register without HMR send */'
+              ),
+              map: null,
+            };
+          }
+          return null;
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

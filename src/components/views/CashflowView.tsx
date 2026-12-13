@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Download, Scale, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Pencil, Scale, Trash2 } from 'lucide-react';
 import type { CashflowEntry, PreOrder, Sale } from '../../types/erp';
 import {
   computeGopayComparison,
@@ -15,6 +15,8 @@ interface CashflowViewProps {
   preorders?: PreOrder[];
   isMobileMode: boolean;
   onOpenNewCashflow: () => void;
+  onEditCashflow: (entry: CashflowEntry) => void;
+  onDeleteCashflow: (entry: CashflowEntry) => void;
   onExportCSV: () => void;
 }
 
@@ -43,6 +45,8 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
   preorders = [],
   isMobileMode,
   onOpenNewCashflow,
+  onEditCashflow,
+  onDeleteCashflow,
   onExportCSV,
 }) => {
   const [typeFilter, setTypeFilter] = useState('all');
@@ -664,28 +668,52 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
             return (
               <div
                 key={c.id}
-                className="px-3.5 py-2.5 flex items-center justify-between gap-2.5 tabular-nums"
+                className="px-3.5 py-2.5 space-y-1.5 tabular-nums"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <p className="font-bold text-xs text-stone-900 truncate">{c.category}</p>
-                    {isDiv && (
-                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-semibold text-indigo-800">
-                        Non-Laba Rugi
-                      </span>
-                    )}
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="font-bold text-xs text-stone-900 truncate">{c.category}</p>
+                      {isDiv && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-semibold text-indigo-800">
+                          Non-Laba Rugi
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-stone-500 break-words">{c.note || '-'}</p>
                   </div>
-                  <p className="text-[11px] text-stone-500 truncate">{c.note}</p>
-                  <p className="text-[10px] text-stone-400">{formatDate(c.date)}</p>
+                  <span
+                    className={`text-xs font-extrabold whitespace-nowrap shrink-0 ${
+                      c.type === 'masuk' ? 'text-emerald-700' : 'text-rose-600'
+                    }`}
+                  >
+                    {c.type === 'masuk' ? '+' : '-'}
+                    {formatRupiah(c.amount)}
+                  </span>
                 </div>
-                <span
-                  className={`text-xs font-extrabold whitespace-nowrap shrink-0 ${
-                    c.type === 'masuk' ? 'text-emerald-700' : 'text-rose-600'
-                  }`}
-                >
-                  {c.type === 'masuk' ? '+' : '-'}
-                  {formatRupiah(c.amount)}
-                </span>
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <p className="text-[10px] text-stone-400">{formatDate(c.date)}</p>
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onEditCashflow(c)}
+                      aria-label={`Edit mutasi ${c.category} - ${c.note || c.id}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-stone-200 bg-stone-50 hover:bg-bakery-50 hover:border-bakery-300 text-[11px] font-semibold text-stone-700"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCashflow(c)}
+                      aria-label={`Hapus mutasi ${c.category} - ${c.note || c.id}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50/60 hover:bg-rose-100 text-[11px] font-semibold text-rose-700"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Hapus</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             );
           })
@@ -706,12 +734,13 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                 <th className="py-3 px-4 font-semibold">Kategori &amp; Keterangan</th>
                 <th className="py-3 px-4 font-semibold text-center">Jenis</th>
                 <th className="py-3 px-5 font-semibold text-right">Nominal</th>
+                <th className="py-3 px-4 font-semibold text-right w-28">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100 tabular-nums">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-8 text-center text-xs text-stone-400">
+                  <td colSpan={5} className="py-8 text-center text-xs text-stone-400">
                     Tidak ada mutasi kas.
                   </td>
                 </tr>
@@ -750,6 +779,29 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
                       >
                         {c.type === 'masuk' ? '+' : '-'}
                         {formatRupiah(c.amount)}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onEditCashflow(c)}
+                            aria-label={`Edit mutasi ${c.category} - ${c.note || c.id}`}
+                            title="Edit mutasi kas"
+                            className="px-2 py-1 rounded-lg border border-stone-200 bg-white hover:bg-bakery-50 hover:border-bakery-300 text-stone-700 hover:text-bakery-800 text-[11px] font-semibold inline-flex items-center gap-1 transition"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteCashflow(c)}
+                            aria-label={`Hapus mutasi ${c.category} - ${c.note || c.id}`}
+                            title="Hapus mutasi kas"
+                            className="p-1.5 rounded-lg border border-transparent text-stone-400 hover:text-rose-600 hover:bg-rose-50 hover:border-rose-200 transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
