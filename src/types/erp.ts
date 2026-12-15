@@ -105,6 +105,7 @@ export interface OrderLineItem {
   name: string;
   price: number;
   qty: number;
+  packGroup?: string;
 }
 
 export interface POPayment {

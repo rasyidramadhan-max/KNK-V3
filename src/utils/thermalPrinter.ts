@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import type { BrandConfig, ReceiptData, ReceiptTemplateConfig } from '../types/erp';
+import { groupOrderItemsByPack } from './erpLogic';
 import { formatDate, formatRupiah } from './format';
 
 export type ReceiptPaperFormat = '58mm' | '80mm' | 'a4';
@@ -313,16 +314,26 @@ export function buildEscPosReceiptBytes(
   pushRawAsciiLine(formatEscPosRow(`No.${receipt.id}`, dueOrPhone, cols));
   pushRawAsciiLine(divider);
 
-  // Items
-  for (const item of receipt.items) {
-    boldOn();
-    for (const nameLine of wrapLine(item.name, cols)) {
-      pushRawAsciiLine(nameLine);
+  // Items (grouped by packaging when present)
+  const packSections = groupOrderItemsByPack(receipt.items);
+  for (let sIdx = 0; sIdx < packSections.length; sIdx += 1) {
+    const sec = packSections[sIdx];
+    if (sec.hasPack) {
+      if (sIdx > 0) bytes.push(0x0a);
+      boldOn();
+      pushRawAsciiLine(formatEscPosRow(`PACK: ${sec.packName}`, `${sec.totalPcs} pcs`, cols));
+      boldOff();
     }
-    boldOff();
-    const qtyUnit = `${item.qty} x ${formatUnitNumber(item.price)}`;
-    const lineTotal = formatRupiah(Number(item.price) * Number(item.qty));
-    pushRawAsciiLine(formatEscPosRow(qtyUnit, lineTotal, cols));
+    for (const item of sec.items) {
+      boldOn();
+      for (const nameLine of wrapLine(item.name, cols)) {
+        pushRawAsciiLine(nameLine);
+      }
+      boldOff();
+      const qtyUnit = `${item.qty} x ${formatUnitNumber(item.price)}`;
+      const lineTotal = formatRupiah(Number(item.price) * Number(item.qty));
+      pushRawAsciiLine(formatEscPosRow(qtyUnit, lineTotal, cols));
+    }
   }
   pushRawAsciiLine(divider);
 
@@ -619,11 +630,19 @@ async function buildEscPosGraphicPayload(
   calcY += Math.round(23 * scale) * 3; // 3 metadata rows
   calcY += Math.round(24 * scale); // second dashed line
 
+  const packSections = groupOrderItemsByPack(receipt.items);
   mCtx.font = `700 ${Math.round(17 * scale)}px ${fontSans}`;
-  for (const it of receipt.items) {
-    const nameLines = wrapCanvasTextLines(mCtx, it.name, innerW);
-    calcY += Math.max(1, nameLines.length) * Math.round(22 * scale);
-    calcY += Math.round(26 * scale);
+  for (let sIdx = 0; sIdx < packSections.length; sIdx += 1) {
+    const sec = packSections[sIdx];
+    if (sec.hasPack) {
+      if (sIdx > 0) calcY += Math.round(8 * scale);
+      calcY += Math.round(28 * scale);
+    }
+    for (const it of sec.items) {
+      const nameLines = wrapCanvasTextLines(mCtx, it.name, innerW);
+      calcY += Math.max(1, nameLines.length) * Math.round(22 * scale);
+      calcY += Math.round(26 * scale);
+    }
   }
 
   calcY += Math.round(22 * scale); // third dashed line
@@ -745,21 +764,40 @@ async function buildEscPosGraphicPayload(
   drawDashed(y);
   y += Math.round(22 * scale);
 
-  // Items
-  for (const it of receipt.items) {
-    ctx.textAlign = 'left';
-    ctx.font = `700 ${Math.round(17 * scale)}px ${fontSans}`;
-    const nameLines = wrapCanvasTextLines(ctx, it.name, innerW);
-    for (const nl of nameLines) {
-      ctx.fillText(nl, leftX, y);
+  // Items (grouped by packaging when present)
+  for (let sIdx = 0; sIdx < packSections.length; sIdx += 1) {
+    const sec = packSections[sIdx];
+    if (sec.hasPack) {
+      if (sIdx > 0) y += Math.round(8 * scale);
+      ctx.textAlign = 'left';
+      ctx.font = `700 ${Math.round(16 * scale)}px ${fontSans}`;
+      ctx.fillText(`PACK: ${sec.packName}`.slice(0, 26), leftX, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(`${sec.totalPcs} pcs`, rightX, y);
+      y += Math.round(6 * scale);
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(leftX, y);
+      ctx.lineTo(rightX, y);
+      ctx.stroke();
       y += Math.round(22 * scale);
     }
+    for (const it of sec.items) {
+      ctx.textAlign = 'left';
+      ctx.font = `700 ${Math.round(17 * scale)}px ${fontSans}`;
+      const nameLines = wrapCanvasTextLines(ctx, it.name, innerW);
+      for (const nl of nameLines) {
+        ctx.fillText(nl, leftX, y);
+        y += Math.round(22 * scale);
+      }
 
-    ctx.font = `400 ${Math.round(16.5 * scale)}px ${fontSans}`;
-    ctx.fillText(`${it.qty} x ${formatUnitNumber(it.price)}`, leftX, y);
-    ctx.textAlign = 'right';
-    ctx.fillText(formatRupiah(Number(it.price) * Number(it.qty)), rightX, y);
-    y += Math.round(25 * scale);
+      ctx.font = `400 ${Math.round(16.5 * scale)}px ${fontSans}`;
+      ctx.fillText(`${it.qty} x ${formatUnitNumber(it.price)}`, leftX, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(formatRupiah(Number(it.price) * Number(it.qty)), rightX, y);
+      y += Math.round(25 * scale);
+    }
   }
 
   y -= Math.round(6 * scale);
@@ -1155,18 +1193,37 @@ function renderReceiptBodyHtml(
       ? Math.max(0, Number(receipt.total) - Number(receipt.paidAmount))
       : 0;
 
+  const packSections = groupOrderItemsByPack(receipt.items);
+
   if (format === 'a4') {
-    const itemRows = receipt.items
-      .map(
-        (it, idx) => `
+    let rowIdx = 0;
+    const itemRows = packSections
+      .map((sec) => {
+        const headerRow = sec.hasPack
+          ? `<tr>
+              <td colspan="5" style="padding:7px 10px;background:#fef3c7;border-bottom:1px solid #fde68a;font-weight:700;font-size:11px;color:#92400e;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <span>Packaging: ${escapeHtml(sec.packName)}</span>
+                  <span>${sec.totalPcs} pcs · ${escapeHtml(formatRupiah(sec.subtotal))}</span>
+                </div>
+              </td>
+            </tr>`
+          : '';
+        const rows = sec.items
+          .map((it) => {
+            rowIdx += 1;
+            return `
           <tr>
-            <td style="padding:8px 10px;border-bottom:1px solid #e7e5e4;text-align:center;">${idx + 1}</td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e7e5e4;text-align:center;">${rowIdx}</td>
             <td style="padding:8px 10px;border-bottom:1px solid #e7e5e4;font-weight:600;">${escapeHtml(it.name)}</td>
             <td style="padding:8px 10px;border-bottom:1px solid #e7e5e4;text-align:center;">${it.qty}</td>
             <td style="padding:8px 10px;border-bottom:1px solid #e7e5e4;text-align:right;">${escapeHtml(formatRupiah(it.price))}</td>
             <td style="padding:8px 10px;border-bottom:1px solid #e7e5e4;text-align:right;font-weight:700;">${escapeHtml(formatRupiah(Number(it.price) * Number(it.qty)))}</td>
-          </tr>`
-      )
+          </tr>`;
+          })
+          .join('');
+        return `${headerRow}${rows}`;
+      })
       .join('');
 
     return `
@@ -1238,9 +1295,14 @@ function renderReceiptBodyHtml(
   ${safeFooter1 || safeFooter2 ? `<div class="footer"><div>${safeFooter1}</div><div>${safeFooter2}</div></div>` : ''}`;
   }
 
-  const thermalItems = receipt.items
-    .map(
-      (it) => `
+  const thermalItems = packSections
+    .map((sec) => {
+      const headerHtml = sec.hasPack
+        ? `<div class="pack-header"><span>Pack: ${escapeHtml(sec.packName)}</span><span>${sec.totalPcs} pcs</span></div>`
+        : '';
+      const linesHtml = sec.items
+        .map(
+          (it) => `
       <div class="item">
         <div class="item-name">${escapeHtml(it.name)}</div>
         <div class="row">
@@ -1248,7 +1310,10 @@ function renderReceiptBodyHtml(
           <span>${escapeHtml(formatRupiah(Number(it.price) * Number(it.qty)))}</span>
         </div>
       </div>`
-    )
+        )
+        .join('');
+      return `${headerHtml}${linesHtml}`;
+    })
     .join('');
 
   return `
@@ -1332,6 +1397,7 @@ function getReceiptDocumentStyles(format: ReceiptPaperFormat): string {
   .row { width: 100%; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   .item { margin: 5px 0; }
   .item-name { font-weight: 700; color: #111827; }
+  .pack-header { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 7px 0 3px; padding: 3px 6px; background: #f3f4f6; border-bottom: 1px solid #d1d5db; font-weight: 800; font-size: ${format === '58mm' ? '9.5px' : '10.5px'}; color: #111827; }
   img.logo { width: 52px; height: 52px; border-radius: 9999px; object-fit: cover; margin: 0 auto 6px; display: block; }
   img.qris { width: ${format === '58mm' ? '128px' : '148px'}; height: ${format === '58mm' ? '128px' : '148px'}; object-fit: contain; margin: 6px auto; display: block; image-rendering: pixelated; }
   .qris-label { font-weight: 700; font-size: ${format === '58mm' ? '10px' : '11px'}; }
@@ -1560,6 +1626,9 @@ export async function renderReceiptPngBlob(
     (receipt.discount > 0 ? 1 : 0) +
     (shippingFee > 0 ? 1 : 0);
   const extraSummarySpace = extraSummaryRows * 24;
+  const packSections = groupOrderItemsByPack(receipt.items);
+  const packHeaderCount = packSections.filter((s) => s.hasPack).length;
+  const packHeaderSpace = packHeaderCount * 32;
   const height = Math.max(
     540,
     padding * 2 +
@@ -1567,6 +1636,7 @@ export async function renderReceiptPngBlob(
       logoSpace +
       extraHeader +
       225 +
+      packHeaderSpace +
       receipt.items.length * 46 +
       extraSummarySpace +
       noteSpace +
@@ -1699,20 +1769,35 @@ export async function renderReceiptPngBlob(
   drawDashed(y);
   y += 22;
 
-  // Items
-  for (const it of receipt.items) {
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#111827';
-    ctx.font = `700 13.5px ${fontSans}`;
-    ctx.fillText(it.name, leftX, y);
-    y += 19;
+  // Items (grouped by packaging when present)
+  for (let sIdx = 0; sIdx < packSections.length; sIdx += 1) {
+    const sec = packSections[sIdx];
+    if (sec.hasPack) {
+      if (sIdx > 0) y += 4;
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillRect(leftX, y - 14, rightX - leftX, 20);
+      ctx.fillStyle = '#92400e';
+      ctx.font = `700 11.5px ${fontSans}`;
+      ctx.textAlign = 'left';
+      ctx.fillText(`Packaging: ${sec.packName}`.slice(0, 34), leftX + 6, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(`${sec.totalPcs} pcs · ${formatRupiah(sec.subtotal)}`, rightX - 6, y);
+      y += 24;
+    }
+    for (const it of sec.items) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#111827';
+      ctx.font = `700 13.5px ${fontSans}`;
+      ctx.fillText(it.name, leftX, y);
+      y += 19;
 
-    ctx.fillStyle = '#1f2937';
-    ctx.font = `400 13px ${fontSans}`;
-    ctx.fillText(`${it.qty} x ${formatUnitNumber(it.price)}`, leftX, y);
-    ctx.textAlign = 'right';
-    ctx.fillText(formatRupiah(Number(it.price) * Number(it.qty)), rightX, y);
-    y += 24;
+      ctx.fillStyle = '#1f2937';
+      ctx.font = `400 13px ${fontSans}`;
+      ctx.fillText(`${it.qty} x ${formatUnitNumber(it.price)}`, leftX, y);
+      ctx.textAlign = 'right';
+      ctx.fillText(formatRupiah(Number(it.price) * Number(it.qty)), rightX, y);
+      y += 24;
+    }
   }
 
   y -= 4;

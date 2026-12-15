@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Layers, MessageCircle, Printer } from 'lucide-react';
+import { Copy, Layers, MessageCircle, Printer, Receipt, Wallet } from 'lucide-react';
 import type { BrandConfig, CustomerRecord, PreOrder } from '../../types/erp';
 import {
   buildPOWhatsAppMessage,
@@ -7,6 +7,7 @@ import {
   resolveCustomerPhone,
 } from '../../utils/crmLogic';
 import {
+  groupOrderItemsByPack,
   normalizePOPayments,
   normalizeProductionGroup,
   safeText,
@@ -20,7 +21,9 @@ interface SettlementViewProps {
   customers?: CustomerRecord[];
   isMobileMode: boolean;
   onOpenPayPO: (po: PreOrder) => void;
+  onOpenPayBatchPOs: (pos: PreOrder[]) => void;
   onPrintPO: (po: PreOrder) => void;
+  onCombinedPrintPOs: (pos: PreOrder[]) => void;
   onNotify?: (msg: string, type: 'success' | 'error' | 'info') => void;
 }
 
@@ -35,11 +38,14 @@ export const SettlementView: React.FC<SettlementViewProps> = ({
   customers = [],
   isMobileMode,
   onOpenPayPO,
+  onOpenPayBatchPOs,
   onPrintPO,
+  onCombinedPrintPOs,
   onNotify,
 }) => {
   const [selectedKloterKey, setSelectedKloterKey] = useState<string>('all');
   const [showSettled, setShowSettled] = useState(false);
+  const [selectedPoIds, setSelectedPoIds] = useState<string[]>([]);
 
   const safePreorders = useMemo(
     () =>
@@ -115,6 +121,57 @@ export const SettlementView: React.FC<SettlementViewProps> = ({
     if (effectiveKloterKey === 'all') return list;
     return list.filter((item) => item.groupKey === effectiveKloterKey);
   }, [effectiveKloterKey, safePreorders]);
+
+  const visiblePOs = useMemo(
+    () =>
+      visibleGroups.flatMap((g) => (showSettled ? g.allPOs : g.unpaidPOs)),
+    [visibleGroups, showSettled]
+  );
+
+  const selectedIdSet = useMemo(() => new Set(selectedPoIds), [selectedPoIds]);
+  const selectedPOs = useMemo(
+    () => active.filter((po) => selectedIdSet.has(po.id)),
+    [active, selectedIdSet]
+  );
+  const selectedUnpaidPOs = useMemo(
+    () =>
+      selectedPOs.filter(
+        (po) => (Number(po.total) || 0) - (Number(po.paidAmount) || 0) > 0
+      ),
+    [selectedPOs]
+  );
+  const selectedRemainingTotal = useMemo(
+    () =>
+      selectedUnpaidPOs.reduce(
+        (sum, po) => sum + Math.max(0, (Number(po.total) || 0) - (Number(po.paidAmount) || 0)),
+        0
+      ),
+    [selectedUnpaidPOs]
+  );
+  const visibleUnpaidIds = useMemo(
+    () =>
+      visiblePOs
+        .filter((po) => (Number(po.total) || 0) - (Number(po.paidAmount) || 0) > 0)
+        .map((po) => po.id),
+    [visiblePOs]
+  );
+  const allVisibleUnpaidSelected =
+    visibleUnpaidIds.length > 0 && visibleUnpaidIds.every((id) => selectedIdSet.has(id));
+
+  const toggleSelectPO = (poId: string) => {
+    setSelectedPoIds((prev) =>
+      prev.includes(poId) ? prev.filter((id) => id !== poId) : [...prev, poId]
+    );
+  };
+
+  const handleToggleSelectAllUnpaid = () => {
+    if (allVisibleUnpaidSelected) {
+      const visibleSet = new Set(visibleUnpaidIds);
+      setSelectedPoIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedPoIds((prev) => Array.from(new Set([...prev, ...visibleUnpaidIds])));
+    }
+  };
 
   return (
     <div className="space-y-3.5 sm:space-y-5">
@@ -216,6 +273,82 @@ export const SettlementView: React.FC<SettlementViewProps> = ({
               })}
             </div>
           )}
+
+          {/* Batch Combined Payment & Invoice Bar */}
+          {(visibleUnpaidIds.length >= 2 || selectedPOs.length > 0) && (
+            <div className="pt-2 border-t border-stone-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {visibleUnpaidIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleSelectAllUnpaid}
+                    className="px-2.5 py-1.5 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-[11px] font-semibold text-stone-700 transition whitespace-nowrap"
+                  >
+                    {allVisibleUnpaidSelected
+                      ? 'Batalkan Pilihan'
+                      : `Pilih Semua Tagihan (${visibleUnpaidIds.length})`}
+                  </button>
+                )}
+                <span className="text-[11px] text-stone-600 tabular-nums">
+                  {selectedPOs.length > 0 ? (
+                    <>
+                      <strong className="text-stone-900">{selectedPOs.length} PO dipilih</strong>
+                      {selectedRemainingTotal > 0 && (
+                        <>
+                          {' · Sisa Gabungan '}
+                          <strong className="text-rose-700">
+                            {formatRupiah(selectedRemainingTotal)}
+                          </strong>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    'Centang 2+ PO untuk bayar bersamaan atau buat 1 faktur & WA gabungan'
+                  )}
+                </span>
+              </div>
+
+              {selectedPOs.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPoIds([])}
+                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-stone-600 hover:bg-stone-100"
+                  >
+                    Batal
+                  </button>
+                  {selectedPOs.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => onCombinedPrintPOs(selectedPOs)}
+                      className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Receipt className="w-3.5 h-3.5" />
+                      <span>Faktur &amp; WA Gabungan</span>
+                    </button>
+                  )}
+                  {selectedUnpaidPOs.length >= 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        selectedUnpaidPOs.length === 1
+                          ? onOpenPayPO(selectedUnpaidPOs[0])
+                          : onOpenPayBatchPOs(selectedUnpaidPOs)
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>
+                        {selectedUnpaidPOs.length >= 2
+                          ? `Bayar Gabungan (${selectedUnpaidPOs.length} PO)`
+                          : 'Bayar Terpilih'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {visibleGroups.length === 0 ? (
@@ -302,16 +435,34 @@ export const SettlementView: React.FC<SettlementViewProps> = ({
                         isPOFullyPaid ? 'receipt' : 'bill'
                       );
                       const waUrl = phone ? buildWhatsAppUrl(phone, waMsg) : '';
+                      const isChecked = selectedIdSet.has(po.id);
+                      const packSections = groupOrderItemsByPack(po.items || []);
+                      const hasSplitPack = packSections.some((s) => s.hasPack);
                       return (
-                        <div key={po.id} className="p-3.5 space-y-2 tabular-nums">
+                        <div
+                          key={po.id}
+                          className={`p-3.5 space-y-2 tabular-nums ${
+                            isChecked ? 'bg-amber-50/40' : ''
+                          }`}
+                        >
                           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="font-bold text-xs text-stone-900">
-                                {po.id} — {po.customer}
-                              </p>
-                              <p className="text-[10px] text-stone-500">
-                                Ambil: {po.dueDate} · {po.status}
-                              </p>
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleSelectPO(po.id)}
+                                aria-label={`Pilih ${po.id} untuk pembayaran gabungan`}
+                                className="w-4 h-4 mt-0.5 rounded border-stone-300 text-bakery-600 focus:ring-bakery-500 shrink-0 cursor-pointer"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-bold text-xs text-stone-900">
+                                  {po.id} — {po.customer}
+                                </p>
+                                <p className="text-[10px] text-stone-500">
+                                  Ambil: {po.dueDate} · {po.status}
+                                  {hasSplitPack ? ` · ${packSections.length} packaging` : ''}
+                                </p>
+                              </div>
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5 sm:justify-end shrink-0">
                               {waUrl ? (
@@ -410,15 +561,33 @@ export const SettlementView: React.FC<SettlementViewProps> = ({
                             isPOFullyPaid ? 'receipt' : 'bill'
                           );
                           const waUrl = phone ? buildWhatsAppUrl(phone, waMsg) : '';
+                          const isChecked = selectedIdSet.has(po.id);
+                          const packSections = groupOrderItemsByPack(po.items || []);
+                          const hasSplitPack = packSections.some((s) => s.hasPack);
                           return (
-                            <tr key={po.id} className="hover:bg-stone-50/80">
+                            <tr
+                              key={po.id}
+                              className={isChecked ? 'bg-amber-50/40' : 'hover:bg-stone-50/80'}
+                            >
                               <td className="py-3 px-4">
-                                <p className="font-bold text-xs text-stone-900">
-                                  {po.id} — {po.customer}
-                                </p>
-                                <p className="text-[11px] text-stone-500">
-                                  Ambil: {po.dueDate} · {po.status}
-                                </p>
+                                <label className="flex items-start gap-2.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleSelectPO(po.id)}
+                                    aria-label={`Pilih ${po.id} untuk pembayaran gabungan`}
+                                    className="w-4 h-4 mt-0.5 rounded border-stone-300 text-bakery-600 focus:ring-bakery-500 shrink-0 cursor-pointer"
+                                  />
+                                  <div>
+                                    <p className="font-bold text-xs text-stone-900">
+                                      {po.id} — {po.customer}
+                                    </p>
+                                    <p className="text-[11px] text-stone-500">
+                                      Ambil: {po.dueDate} · {po.status}
+                                      {hasSplitPack ? ` · ${packSections.length} packaging` : ''}
+                                    </p>
+                                  </div>
+                                </label>
                               </td>
                               <td className="py-3 px-4 text-right text-xs font-semibold">
                                 {formatRupiah(po.total)}

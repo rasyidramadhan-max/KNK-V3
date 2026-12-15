@@ -12,6 +12,7 @@ import { BrandModal } from './components/modals/BrandModal';
 import { CashflowModal } from './components/modals/CashflowModal';
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { IngredientModal } from './components/modals/IngredientModal';
+import { PayBatchPOModal } from './components/modals/PayBatchPOModal';
 import { PayPOModal } from './components/modals/PayPOModal';
 import { PreOrderModal, type PreOrderFormPayload } from './components/modals/PreOrderModal';
 import { ProductModal } from './components/modals/ProductModal';
@@ -100,6 +101,7 @@ import {
   upsertCustomerRecord,
 } from './utils/crmLogic';
 import {
+  applyBatchPOPayment,
   applyManualIngredientAdjustment,
   applyManualProductStockAdjustment,
   applyPOPayment,
@@ -109,6 +111,7 @@ import {
   buildAssetsCSV,
   buildBackupFilename,
   buildCashflowCSV,
+  buildCombinedPOReceiptData,
   buildPOReceiptData,
   calculateBOMCost,
   calculatePOTotals,
@@ -429,6 +432,7 @@ export default function App() {
   const [isPOModalOpen, setPOModalOpen] = useState(false);
   const [editingPO, setEditingPO] = useState<PreOrder | null>(null);
   const [payingPO, setPayingPO] = useState<PreOrder | null>(null);
+  const [payingBatchPOs, setPayingBatchPOs] = useState<PreOrder[]>([]);
   const [preselectedProductionPoIds, setPreselectedProductionPoIds] = useState<string[]>([]);
   const [isIngredientModalOpen, setIngredientModalOpen] = useState(false);
   const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null);
@@ -1025,6 +1029,33 @@ export default function App() {
     notify(`Pembayaran untuk ${poId} tercatat!`, 'success');
   };
 
+  const handleSubmitBatchPOPayment = (
+    poIds: string[],
+    amount: number,
+    method: PaymentMethod
+  ) => {
+    const res = applyBatchPOPayment(state, { poIds, amount, method });
+    if (!res.ok) {
+      notify(res.error, 'error');
+      return;
+    }
+    commitState(res.nextState, true);
+    setPayingBatchPOs([]);
+    notify(
+      `Pembayaran gabungan ${formatRupiah(res.totalPaidNow)} untuk ${res.allocated.length} PO tercatat!`,
+      'success'
+    );
+  };
+
+  const handleOpenCombinedPOReceipt = (pos: PreOrder[]) => {
+    const combined = buildCombinedPOReceiptData(pos);
+    if (!combined) {
+      notify('Pilih minimal 1 Pre-Order untuk membuat faktur gabungan.', 'error');
+      return;
+    }
+    setReceipts([combined]);
+  };
+
   const handleAssignPOGroup = (poIds: string[], groupName: string) => {
     if (poIds.length === 0) return;
     const cleanGroup = normalizeProductionGroup(groupName);
@@ -1425,6 +1456,7 @@ export default function App() {
     setPOModalOpen(false);
     setEditingPO(null);
     setPayingPO(null);
+    setPayingBatchPOs([]);
     setIngredientModalOpen(false);
     setEditingIngredient(null);
     setPurchaseNotaOpen(false);
@@ -1911,7 +1943,9 @@ export default function App() {
                 }}
                 onPrintPO={(po) => setReceipts([buildPOReceiptData(po)])}
                 onBatchPrintPOs={(pos) => setReceipts(pos.map(buildPOReceiptData))}
+                onCombinedPrintPOs={handleOpenCombinedPOReceipt}
                 onOpenPayPO={(po) => setPayingPO(po)}
+                onOpenPayBatchPOs={(pos) => setPayingBatchPOs(pos)}
                 onNotify={notify}
               />
             )}
@@ -1923,7 +1957,9 @@ export default function App() {
                 customers={state.customers}
                 isMobileMode={isMobileMode}
                 onOpenPayPO={(po) => setPayingPO(po)}
+                onOpenPayBatchPOs={(pos) => setPayingBatchPOs(pos)}
                 onPrintPO={(po) => setReceipts([buildPOReceiptData(po)])}
+                onCombinedPrintPOs={handleOpenCombinedPOReceipt}
                 onNotify={notify}
               />
             )}
@@ -2206,6 +2242,12 @@ export default function App() {
         po={payingPO}
         onClose={() => setPayingPO(null)}
         onSubmit={handleSubmitPOPayment}
+      />
+
+      <PayBatchPOModal
+        pos={payingBatchPOs}
+        onClose={() => setPayingBatchPOs([])}
+        onSubmit={handleSubmitBatchPOPayment}
       />
 
       <IngredientModal

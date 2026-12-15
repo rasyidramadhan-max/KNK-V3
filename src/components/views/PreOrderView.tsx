@@ -11,6 +11,8 @@ import {
   Package,
   Pencil,
   Printer,
+  Receipt,
+  Wallet,
   X,
 } from 'lucide-react';
 import type { BrandConfig, CustomerRecord, POStatus, PreOrder, ProductionBatch } from '../../types/erp';
@@ -24,6 +26,7 @@ import {
   extractProductionGroupNames,
   formatKloterFromDate,
   getPOProductionProgress,
+  groupOrderItemsByPack,
   normalizeProductionGroup,
   parseDateFromKloter,
   safeText,
@@ -44,7 +47,9 @@ interface PreOrderViewProps {
   onAssignGroup: (poIds: string[], groupName: string) => void;
   onPrintPO: (po: PreOrder) => void;
   onBatchPrintPOs: (pos: PreOrder[]) => void;
+  onCombinedPrintPOs: (pos: PreOrder[]) => void;
   onOpenPayPO: (po: PreOrder) => void;
+  onOpenPayBatchPOs: (pos: PreOrder[]) => void;
   onProducePO: (poId: string) => void;
   onProducePOs: (poIds: string[]) => void;
   onNotify?: (msg: string, type: 'success' | 'error' | 'info') => void;
@@ -72,7 +77,9 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
   onAssignGroup,
   onPrintPO,
   onBatchPrintPOs,
+  onCombinedPrintPOs,
   onOpenPayPO,
+  onOpenPayBatchPOs,
   onProducePO,
   onProducePOs,
   onNotify,
@@ -144,6 +151,11 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
     .map((po) => safeText(po.id, ''))
     .filter(Boolean);
   const selectedTotal = selectedPOs.reduce((sum, po) => sum + (Number(po.total) || 0), 0);
+  const selectedUnpaidPOs = selectedPOs.filter(
+    (po) =>
+      safeText(po.status, 'Menunggu') !== 'Dibatalkan' &&
+      (Number(po.total) || 0) - (Number(po.paidAmount) || 0) > 0
+  );
   const allFilteredSelected =
     filteredIds.length > 0 && filteredIds.every((id) => selectedIdSet.has(id));
 
@@ -339,6 +351,26 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                     <span>Produksi Bareng ({selectedActivePoIds.length})</span>
                   </button>
                 )}
+                {selectedUnpaidPOs.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPayBatchPOs(selectedUnpaidPOs)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition whitespace-nowrap shrink-0"
+                  >
+                    <Wallet className="w-3.5 h-3.5 shrink-0" />
+                    <span>Bayar Gabungan ({selectedUnpaidPOs.length})</span>
+                  </button>
+                )}
+                {selectedPOs.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => onCombinedPrintPOs(selectedPOs)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition whitespace-nowrap shrink-0"
+                  >
+                    <Receipt className="w-3.5 h-3.5 shrink-0" />
+                    <span>Faktur Gabungan</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onBatchPrintPOs(selectedPOs)}
@@ -526,12 +558,13 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
             const isDone = poStatus === 'Selesai';
             const isCancelled = poStatus === 'Dibatalkan';
             const stockDeducted = Boolean(po.stockDeducted ?? isDone);
-            const { producedByProduct } = getPOProductionProgress(po, safeProductions, safePreorders);
-            const totalOrderedPcs = poItems.reduce((s, it) => s + Number(it.qty), 0);
-            const totalProducedPcs = poItems.reduce(
-              (s, it) => s + Math.min(Number(it.qty), producedByProduct[it.id] || 0),
-              0
+            const { totalOrderedPcs, totalProducedPcs } = getPOProductionProgress(
+              po,
+              safeProductions,
+              safePreorders
             );
+            const poPackSections = groupOrderItemsByPack(poItems);
+            const hasSplitPack = poPackSections.some((sec) => sec.hasPack);
             const hasKnownStatus = STATUS_OPTIONS.includes(poStatus as POStatus);
             const isSelected = selectedIdSet.has(poId);
             const isEditingGroup = editingGroupPoId === poId;
@@ -672,10 +705,10 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                   </div>
                 )}
 
-                <div className="bg-stone-50 rounded-xl p-2.5 space-y-1 text-xs tabular-nums">
+                <div className="bg-stone-50 rounded-xl p-2.5 space-y-1.5 text-xs tabular-nums">
                   {poItems.length === 0 ? (
                     <p className="text-[11px] text-stone-400">Belum ada rincian item.</p>
-                  ) : (
+                  ) : !hasSplitPack ? (
                     <>
                       {poItems.map((it, idx) => (
                         <div key={`${it.id || 'item'}-${idx}`} className="flex justify-between">
@@ -687,6 +720,34 @@ export const PreOrderView: React.FC<PreOrderViewProps> = ({
                       ))}
                       <div className="flex justify-between items-center text-[11px] text-stone-600 pt-1.5 mt-1 border-t border-stone-200/70">
                         <span>Jumlah Item ({poItems.length} produk)</span>
+                        <span className="font-bold text-stone-900">{totalOrderedPcs} pcs</span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {poPackSections.map((sec, sIdx) => (
+                        <div
+                          key={`po-pack-${poId}-${sIdx}-${sec.packName}`}
+                          className="bg-white rounded-lg border border-stone-200/70 px-2.5 py-1.5 space-y-1"
+                        >
+                          <div className="flex justify-between items-center text-[11px] font-bold text-amber-900 border-b border-stone-100 pb-1">
+                            <span>Packaging: {sec.packName}</span>
+                            <span>
+                              {sec.totalPcs} pcs · {formatRupiah(sec.subtotal)}
+                            </span>
+                          </div>
+                          {sec.items.map((it, idx) => (
+                            <div key={`${it.id || 'item'}-${sIdx}-${idx}`} className="flex justify-between">
+                              <span>
+                                {it.name} x{it.qty}
+                              </span>
+                              <span className="font-semibold">{formatRupiah(it.price * it.qty)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                      <div className="flex justify-between items-center text-[11px] text-stone-600 pt-1">
+                        <span>Total ({poPackSections.length} packaging terpisah · 1 pembayaran)</span>
                         <span className="font-bold text-stone-900">{totalOrderedPcs} pcs</span>
                       </div>
                     </>

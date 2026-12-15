@@ -437,10 +437,43 @@ export function buildPOWhatsAppMessage(
   if (items.length > 0) {
     lines.push('');
     lines.push('*Rincian Pesanan:*');
-    for (const it of items) {
-      const qty = Number(it.qty) || 0;
-      const lineTotal = (Number(it.price) || 0) * qty;
-      lines.push(`- ${it.name} (${qty}x) = ${formatRupiahPlain(lineTotal)}`);
+    const hasPackGroup = items.some((it) => Boolean(asStr(it.packGroup, '').trim()));
+    if (!hasPackGroup) {
+      for (const it of items) {
+        const qty = Number(it.qty) || 0;
+        const lineTotal = (Number(it.price) || 0) * qty;
+        lines.push(`- ${it.name} (${qty}x) = ${formatRupiahPlain(lineTotal)}`);
+      }
+    } else {
+      const packOrder: string[] = [];
+      const packMap = new Map<string, { label: string; rows: OrderLineItem[] }>();
+      for (const it of items) {
+        const label = asStr(it.packGroup, '').trim() || 'Utama';
+        const key = label.toLowerCase();
+        let grp = packMap.get(key);
+        if (!grp) {
+          grp = { label, rows: [] };
+          packMap.set(key, grp);
+          packOrder.push(key);
+        }
+        grp.rows.push(it);
+      }
+      for (const key of packOrder) {
+        const grp = packMap.get(key);
+        if (!grp) continue;
+        const grpPcs = grp.rows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+        const grpSub = grp.rows.reduce(
+          (s, r) => s + (Number(r.price) || 0) * (Number(r.qty) || 0),
+          0
+        );
+        lines.push('');
+        lines.push(`📦 *Packaging: ${grp.label}* (${grpPcs} pcs · ${formatRupiahPlain(grpSub)})`);
+        for (const it of grp.rows) {
+          const qty = Number(it.qty) || 0;
+          const lineTotal = (Number(it.price) || 0) * qty;
+          lines.push(`- ${it.name} (${qty}x) = ${formatRupiahPlain(lineTotal)}`);
+        }
+      }
     }
   }
 

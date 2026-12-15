@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { AppState, PreOrder } from '../types/erp';
 import {
   aggregateMultiplePOItems,
+  applyBatchPOPayment,
   applyManualIngredientAdjustment,
   applyManualProductStockAdjustment,
   applyPOPayment,
@@ -12,6 +13,7 @@ import {
   buildAssetsCSV,
   buildBackupFilename,
   buildCashflowCSV,
+  buildCombinedPOReceiptData,
   buildCookingScheduleWhatsAppMessage,
   buildPOItemsRecapText,
   buildWhatsAppTextShareUrl,
@@ -34,6 +36,7 @@ import {
   getCashflowDateInputValue,
   getIngredientStockValue,
   getPOProductionProgress,
+  groupOrderItemsByPack,
   isDividendCategory,
   normalizePOPayments,
   normalizeProductionGroup,
@@ -45,6 +48,7 @@ import {
   rollbackProductionBatch,
   safeParseArray,
   sanitizeAppState,
+  sanitizeOrderItems,
   sanitizePreOrderRecord,
   sanitizeProductionBatchRecord,
   summarizeCookingSchedule,
@@ -55,6 +59,7 @@ import {
   updateCashflowEntry,
   updateExistingPO,
 } from './erpLogic';
+import { buildPOWhatsAppMessage } from './crmLogic';
 import { formatDate } from './format';
 
 function createFixtureState(): AppState {
@@ -1620,3 +1625,195 @@ test('summarizePOItemQuantities sums product quantities across multiple POs (e.g
   assert.ok(recapText.includes('Salt Bread Ori: *5 pcs* (Evita x2, Ci Natch x3)'));
   assert.ok(recapText.includes('Salt Bread Choco: *3 pcs* (Evita x1, Ci Natch x2)'));
 });
+
+test('split packaging in 1 PO preserves packGroup, avoids production double-counting, and formats WhatsApp', () => {
+  const base = createFixtureState();
+  const zahraItems = sanitizeOrderItems([
+    { id: 'PRD-01', name: 'Salt Bread OG', price: 15000, qty: 2, packGroup: '  Zahra  ' },
+    { id: 'PRD-02', name: 'Salt Bread Cho', price: 18000, qty: 3, packGroup: 'Zahra' },
+    { id: 'PRD-01', name: 'Salt Bread OG', price: 15000, qty: 3, packGroup: 'Teman Zahra' },
+    { id: 'PRD-02', name: 'Salt Bread Cho', price: 18000, qty: 5, packGroup: 'Teman Zahra' },
+  ]);
+  assert.equal(zahraItems.length, 4);
+  assert.equal(zahraItems[0].packGroup, 'Zahra');
+
+  const sections = groupOrderItemsByPack(zahraItems);
+  assert.equal(sections.length, 2);
+  assert.equal(sections[0].packName, 'Zahra');
+  assert.equal(sections[0].hasPack, true);
+  assert.equal(sections[0].totalPcs, 5);
+  assert.equal(sections[0].subtotal, 2 * 15000 + 3 * 18000);
+  assert.equal(sections[1].packName, 'Teman Zahra');
+  assert.equal(sections[1].totalPcs, 8);
+  assert.equal(sections[1].subtotal, 3 * 15000 + 5 * 18000);
+
+  const poZahra: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-ZAHRA',
+    customer: 'Zahra',
+    status: 'Menunggu',
+    productionGroup: 'KLO-121526',
+    subtotal: 219000,
+    discount: 0,
+    shippingFee: 0,
+    total: 219000,
+    paidAmount: 100000,
+    items: zahraItems,
+    payments: [],
+  };
+
+  // Produce 3 pcs of PRD-01 (out of 2 + 3 = 5 total) -> remain must be 2, not double-counted
+  const prod = executeProductionBatch(
+    { ...base, preorders: [poZahra] },
+    { productId: 'PRD-01', qty: 3, poIds: ['PO-ZAHRA'], batchId: 'BCH-ZAHRA' }
+  );
+  assert.equal(prod.ok, true);
+  if (!prod.ok) return;
+
+  const progress = getPOProductionProgress(
+    prod.nextState.preorders[0],
+    prod.nextState.productions,
+    prod.nextState.preorders
+  );
+  assert.equal(progress.orderedByProduct['PRD-01'], 5);
+  assert.equal(progress.orderedByProduct['PRD-02'], 8);
+  assert.equal(progress.totalOrderedPcs, 13);
+  assert.equal(progress.totalProducedPcs, 3);
+  assert.equal(progress.remainPcs, 10);
+  assert.equal(progress.allDone, false);
+
+  const multi = aggregateMultiplePOItems(
+    prod.nextState.preorders,
+    prod.nextState.productions,
+    prod.nextState.products,
+    prod.nextState.preorders
+  );
+  assert.equal(multi.totalOrderedPcs, 13);
+  assert.equal(multi.totalProducedPcs, 3);
+  assert.equal(multi.totalRemainPcs, 10);
+
+  const schedule = summarizeCookingSchedule(prod.nextState.preorders, prod.nextState.productions);
+  assert.equal(schedule.totalPcs, 13);
+  assert.equal(schedule.totalRemainPcs, 10);
+
+  // WhatsApp message groups by packaging cleanly
+  const waMsg = buildPOWhatsAppMessage(poZahra, base.brand, 'bill');
+  assert.ok(waMsg.includes('Packaging: Zahra'));
+  assert.ok(waMsg.includes('Packaging: Teman Zahra'));
+  assert.ok(waMsg.includes('Salt Bread OG (2x)'));
+  assert.ok(waMsg.includes('Salt Bread OG (3x)'));
+});
+
+test('applyBatchPOPayment settles multiple POs in one GoPay cashflow entry and buildCombinedPOReceiptData merges sections', () => {
+  const base = createFixtureState();
+  const po1: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-Z1',
+    customer: 'Zahra',
+    phone: '08123456789',
+    dueDate: '2026-12-16',
+    status: 'Menunggu',
+    subtotal: 84000,
+    discount: 0,
+    shippingFee: 0,
+    total: 84000,
+    paidAmount: 0,
+    items: [
+      { id: 'PRD-01', name: 'Salt Bread OG', price: 15000, qty: 2 },
+      { id: 'PRD-02', name: 'Salt Bread Cho', price: 18000, qty: 3 },
+    ],
+    payments: [],
+  };
+  const po2: PreOrder = {
+    ...base.preorders[0],
+    id: 'PO-Z2',
+    customer: 'Teman Zahra',
+    phone: '',
+    dueDate: '2026-12-16',
+    status: 'Menunggu',
+    subtotal: 135000,
+    discount: 0,
+    shippingFee: 0,
+    total: 135000,
+    paidAmount: 35000,
+    items: [
+      { id: 'PRD-01', name: 'Salt Bread OG', price: 15000, qty: 3 },
+      { id: 'PRD-02', name: 'Salt Bread Cho', price: 18000, qty: 5 },
+    ],
+    payments: [{ date: '2026-12-14T10:00:00.000Z', amount: 35000, method: 'QRIS', type: 'DP Awal' }],
+  };
+
+  // Combined receipt before full payment
+  const combinedReceipt = buildCombinedPOReceiptData([po1, po2]);
+  assert.ok(combinedReceipt);
+  assert.equal(combinedReceipt.total, 219000);
+  assert.equal(combinedReceipt.paidAmount, 35000);
+  assert.equal(combinedReceipt.customer, 'Zahra & Teman Zahra');
+  assert.equal(combinedReceipt.customerPhone, '08123456789');
+  assert.equal(combinedReceipt.items.length, 4);
+  assert.equal(combinedReceipt.items[0].packGroup, 'PO-Z1 · Zahra');
+  assert.equal(combinedReceipt.items[2].packGroup, 'PO-Z2 · Teman Zahra');
+
+  const initialState: AppState = {
+    ...base,
+    sales: [],
+    cashflow: [
+      {
+        id: 'CF-DP-Z2',
+        date: '2026-12-14T10:00:00.000Z',
+        type: 'masuk',
+        category: 'DP Pre-Order',
+        note: 'DP Pre-Order #PO-Z2',
+        amount: 35000,
+      },
+    ],
+    preorders: [po1, po2],
+  };
+
+  // Partial combined payment of Rp 100.000 -> settles PO-Z1 (84k) + partial PO-Z2 (16k)
+  const partialRes = applyBatchPOPayment(initialState, {
+    poIds: ['PO-Z1', 'PO-Z2'],
+    amount: 100000,
+    method: 'QRIS',
+  });
+  assert.equal(partialRes.ok, true);
+  if (!partialRes.ok) return;
+  assert.equal(partialRes.totalPaidNow, 100000);
+  assert.equal(partialRes.allocated.length, 2);
+  assert.equal(partialRes.nextState.preorders[0].paidAmount, 84000);
+  assert.equal(partialRes.nextState.preorders[1].paidAmount, 51000); // 35k + 16k
+  assert.equal(partialRes.nextState.cashflow[0].category, 'Pelunasan Pre-Order');
+  assert.equal(partialRes.nextState.cashflow[0].amount, 100000);
+
+  // Overpayment beyond combined remaining (84k) is rejected safely
+  const overRes = applyBatchPOPayment(partialRes.nextState, {
+    poIds: ['PO-Z1', 'PO-Z2'],
+    amount: 100000,
+    method: 'QRIS',
+  });
+  assert.equal(overRes.ok, false);
+
+  // Remaining balance payment of Rp 84.000 -> finishes PO-Z2 (135k - 51k = 84k)
+  const finalRes = applyBatchPOPayment(partialRes.nextState, {
+    poIds: ['PO-Z1', 'PO-Z2'],
+    amount: 84000,
+    method: 'QRIS',
+  });
+  assert.equal(finalRes.ok, true);
+  if (!finalRes.ok) return;
+  assert.equal(finalRes.totalPaidNow, 84000);
+  assert.equal(finalRes.nextState.preorders[0].paidAmount, 84000);
+  assert.equal(finalRes.nextState.preorders[1].paidAmount, 135000);
+
+  // Single-kas GoPay comparison matches exact PO total (219k) without double-counting
+  const gopay = computeGopayComparison({
+    sales: finalRes.nextState.sales,
+    preorders: finalRes.nextState.preorders,
+    cashflow: finalRes.nextState.cashflow,
+    gopayInput: 219000,
+    period: 'all',
+  });
+  assert.equal(gopay.systemTotal, 219000);
+  assert.equal(gopay.status, 'matched');
+});
+

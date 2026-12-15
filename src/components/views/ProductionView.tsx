@@ -320,15 +320,10 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                     const poItems = sanitizeOrderItems(po.items);
                     const checked = selectedPoIds.includes(po.id);
                     const groupName = normalizeProductionGroup(po.productionGroup);
-                    const { producedByProduct, allDone } = getPOProductionProgress(
+                    const { totalOrderedPcs: totalPcs, remainPcs, allDone } = getPOProductionProgress(
                       po,
                       safeProductions,
                       safePreorders
-                    );
-                    const totalPcs = poItems.reduce((s, it) => s + Number(it.qty), 0);
-                    const remainPcs = poItems.reduce(
-                      (s, it) => s + Math.max(0, Number(it.qty) - (producedByProduct[it.id] || 0)),
-                      0
                     );
                     return (
                       <label
@@ -356,7 +351,7 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                             </p>
                             <p className="text-[11px] text-stone-500 truncate">
                               Ambil: {safeText(po.dueDate, '-')} · {safeText(po.status, 'Menunggu')} ·{' '}
-                              {poItems.length} jenis ({totalPcs} pcs)
+                              {new Set(poItems.map((it) => it.id || it.name)).size} jenis ({totalPcs} pcs)
                             </p>
                           </div>
                         </div>
@@ -726,10 +721,23 @@ export const ProductionView: React.FC<ProductionViewProps> = ({
                         </button>
                       </div>
                       <div className="space-y-1">
-                        {poItems.map((it, itIdx) => {
+                        {Array.from(
+                          poItems
+                            .reduce((map, it) => {
+                              const k = it.id || it.name;
+                              const prev = map.get(k);
+                              if (prev) {
+                                prev.qty += Number(it.qty) || 0;
+                              } else {
+                                map.set(k, { ...it, qty: Number(it.qty) || 0 });
+                              }
+                              return map;
+                            }, new Map<string, (typeof poItems)[number]>())
+                            .values()
+                        ).map((it, itIdx) => {
                           const prodObj = safeProducts.find((p) => p.id === it.id);
                           const fallback = getProductFallbackImage(it.name, prodObj?.category);
-                          const doneQty = producedByProduct[it.id] || 0;
+                          const doneQty = Math.min(Number(it.qty), producedByProduct[it.id] || 0);
                           const remain = Math.max(0, Number(it.qty) - doneQty);
                           return (
                             <div

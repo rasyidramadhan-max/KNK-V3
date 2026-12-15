@@ -22,6 +22,7 @@ import {
   buildWhatsAppUrl,
   resolveCustomerPhone,
 } from '../../utils/crmLogic';
+import { groupOrderItemsByPack } from '../../utils/erpLogic';
 import { formatDate, formatRupiah, getBrandFallbackLogo } from '../../utils/format';
 import {
   DEFAULT_STORE_QRIS_PAYLOAD,
@@ -289,6 +290,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const safeItems = Array.isArray(receipt.items)
     ? receipt.items.filter((it) => Boolean(it && typeof it === 'object'))
     : [];
+  const packSections = groupOrderItemsByPack(safeItems);
   const safeQrisPayload = typeof template.qrisPayload === 'string' ? template.qrisPayload : '';
   const safeQrisImageUrl = typeof template.qrisImageUrl === 'string' ? template.qrisImageUrl : '';
   const qrisMode = template.qrisMode || (safeQrisImageUrl ? 'image' : 'code');
@@ -1025,15 +1027,34 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-stone-100">
-                      {safeItems.map((it, idx) => (
-                        <tr key={`${it.id}-${idx}`}>
-                          <td className="py-2 px-2.5 font-semibold text-stone-900">{it.name}</td>
-                          <td className="py-2 px-2 text-center">{it.qty}</td>
-                          <td className="py-2 px-2 text-right">{formatRupiah(it.price)}</td>
-                          <td className="py-2 px-2.5 text-right font-bold">
-                            {formatRupiah(it.price * it.qty)}
-                          </td>
-                        </tr>
+                      {packSections.map((sec, sIdx) => (
+                        <React.Fragment key={`a4-sec-${sIdx}-${sec.packName}`}>
+                          {sec.hasPack && (
+                            <tr className="bg-amber-50/90 border-y border-amber-200/80">
+                              <td
+                                colSpan={4}
+                                className="py-1.5 px-2.5 text-[11px] font-bold text-amber-900"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span>Packaging: {sec.packName}</span>
+                                  <span className="tabular-nums">
+                                    {sec.totalPcs} pcs · {formatRupiah(sec.subtotal)}
+                                  </span>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                          {sec.items.map((it, idx) => (
+                            <tr key={`${it.id}-${sIdx}-${idx}`}>
+                              <td className="py-2 px-2.5 font-semibold text-stone-900">{it.name}</td>
+                              <td className="py-2 px-2 text-center">{it.qty}</td>
+                              <td className="py-2 px-2 text-right">{formatRupiah(it.price)}</td>
+                              <td className="py-2 px-2.5 text-right font-bold">
+                                {formatRupiah(it.price * it.qty)}
+                              </td>
+                            </tr>
+                          ))}
+                        </React.Fragment>
                       ))}
                     </tbody>
                   </table>
@@ -1200,15 +1221,25 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
                     {/* Items */}
                     <div className="space-y-2 py-0.5">
-                      {safeItems.map((it, idx) => (
-                        <div key={`${it.id}-${idx}`} className="text-[12px]">
-                          <p className="font-bold text-stone-900 leading-snug">{it.name}</p>
-                          <div className="flex justify-between gap-2 text-stone-800">
-                            <span>
-                              {it.qty} x {formatUnitNumber(it.price)}
-                            </span>
-                            <span>{formatRupiah(Number(it.price) * Number(it.qty))}</span>
-                          </div>
+                      {packSections.map((sec, sIdx) => (
+                        <div key={`th-sec-${sIdx}-${sec.packName}`} className="space-y-1.5">
+                          {sec.hasPack && (
+                            <div className="flex items-center justify-between gap-2 bg-stone-100 border-b border-stone-300 px-2 py-1 rounded text-[10.5px] font-extrabold text-stone-900">
+                              <span className="truncate">Pack: {sec.packName}</span>
+                              <span className="tabular-nums shrink-0">{sec.totalPcs} pcs</span>
+                            </div>
+                          )}
+                          {sec.items.map((it, idx) => (
+                            <div key={`${it.id}-${sIdx}-${idx}`} className="text-[12px]">
+                              <p className="font-bold text-stone-900 leading-snug">{it.name}</p>
+                              <div className="flex justify-between gap-2 text-stone-800">
+                                <span>
+                                  {it.qty} x {formatUnitNumber(it.price)}
+                                </span>
+                                <span>{formatRupiah(Number(it.price) * Number(it.qty))}</span>
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       ))}
                     </div>
