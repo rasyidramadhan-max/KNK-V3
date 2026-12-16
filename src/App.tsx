@@ -23,6 +23,7 @@ import { AccountsView } from './components/views/AccountsView';
 import { AnalyticsView } from './components/views/AnalyticsView';
 import { AppsScriptView } from './components/views/AppsScriptView';
 import { AssetsView } from './components/views/AssetsView';
+import { BankReconciliationView } from './components/views/BankReconciliationView';
 import { CashflowView } from './components/views/CashflowView';
 import { CustomersView } from './components/views/CustomersView';
 import { DashboardView } from './components/views/DashboardView';
@@ -115,6 +116,7 @@ import {
   buildPOReceiptData,
   calculateBOMCost,
   calculatePOTotals,
+  type CashflowMutationPayload,
   checkoutCart,
   createBackupBundle,
   createCashflowEntry,
@@ -1339,6 +1341,35 @@ export default function App() {
     });
   };
 
+  const handleRecordCashflowBatch = (
+    payloads: CashflowMutationPayload[],
+    successMessage: string
+  ) => {
+    if (!Array.isArray(payloads) || payloads.length === 0) return;
+    let nextCashflow = state.cashflow;
+    let recordedCount = 0;
+    const stamp = Date.now().toString().slice(-6);
+
+    payloads.forEach((payload, idx) => {
+      const res = createCashflowEntry(nextCashflow, {
+        ...payload,
+        id: payload.id || `CF-${stamp}-${idx + 1}`,
+      });
+      if (res.ok) {
+        nextCashflow = res.cashflow;
+        recordedCount += 1;
+      }
+    });
+
+    if (recordedCount === 0) {
+      notify('Tidak ada mutasi kas valid yang dapat dicatat.', 'error');
+      return;
+    }
+
+    commitState({ ...state, cashflow: nextCashflow }, true);
+    notify(successMessage, 'success');
+  };
+
   // Assets Handlers
   const handleSaveAsset = (
     data: Omit<Asset, 'id'>,
@@ -2082,6 +2113,25 @@ export default function App() {
                   downloadCSV(buildCashflowCSV(state.cashflow), filename);
                   notify(`File ${filename} berhasil diunduh.`, 'success');
                 }}
+              />
+            )}
+
+            {effectiveTab === 'reconciliation' && (
+              <BankReconciliationView
+                cashflow={state.cashflow}
+                sales={state.sales}
+                preorders={state.preorders}
+                isMobileMode={isMobileMode}
+                onRecordCashflowBatch={handleRecordCashflowBatch}
+                onOpenNewCashflow={() => {
+                  setEditingCashflow(null);
+                  setCashflowModalOpen(true);
+                }}
+                onEditCashflow={(entry) => {
+                  setEditingCashflow(entry);
+                  setCashflowModalOpen(true);
+                }}
+                onNotify={notify}
               />
             )}
 

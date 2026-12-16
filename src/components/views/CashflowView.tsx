@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Download, Pencil, Scale, Trash2 } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, Download, Pencil, Scale, Trash2 } from 'lucide-react';
 import type { CashflowEntry, PreOrder, Sale } from '../../types/erp';
 import {
+  analyzeCashflowVsGopaySystem,
   computeGopayComparison,
   computeProfitLossMetrics,
   type GopayComparePeriod,
@@ -103,6 +104,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
   });
   const [showGopayTx, setShowGopayTx] = useState(false);
   const [showGopayHistory, setShowGopayHistory] = useState(false);
+  const [showReconciliationDetail, setShowReconciliationDetail] = useState(false);
 
   useEffect(() => {
     try {
@@ -138,6 +140,16 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
         customEnd,
       }),
     [sales, preorders, cashflow, parsedGopayInput, gopayPeriod, customStart, customEnd]
+  );
+
+  const reconciliation = useMemo(
+    () =>
+      analyzeCashflowVsGopaySystem({
+        sales,
+        preorders,
+        cashflow,
+      }),
+    [sales, preorders, cashflow]
   );
 
   const periodLabel = useMemo(() => {
@@ -208,6 +220,7 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
           <p className="text-base sm:text-xl font-extrabold text-stone-900 mt-0.5 sm:mt-1 tabular-nums">
             {formatRupiah(totalIn - totalOut)}
           </p>
+          <p className="text-[10px] text-stone-400 mt-0.5">Dari total masuk − keluar di Arus Kas</p>
         </div>
       </div>
 
@@ -500,6 +513,126 @@ export const CashflowView: React.FC<CashflowViewProps> = ({
             </p>
           </div>
         </div>
+
+        {gopayPeriod === 'all' && reconciliation.difference !== 0 && (
+          <div
+            data-testid="cashflow-system-reconciliation"
+            className="rounded-xl bg-amber-50/90 border border-amber-200 p-3 space-y-2 text-xs tabular-nums"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0">
+                  <p className="font-bold text-amber-950">
+                    Saldo Kas GoPay ({formatRupiah(reconciliation.cashflowNet)}) ≠ Saldo GoPay Sistem
+                    ({formatRupiah(reconciliation.systemTotal)}) · Selisih{' '}
+                    {reconciliation.difference > 0 ? '+' : '-'}
+                    {formatRupiah(Math.abs(reconciliation.difference))}
+                  </p>
+                  <p className="text-[11px] text-amber-900 leading-relaxed">
+                    <strong>Saldo Kas GoPay</strong> menghitung semua entri di tabel{' '}
+                    <strong>Arus Kas</strong>, sedangkan <strong>Saldo GoPay Sistem (Semua)</strong>{' '}
+                    menghitung ulang dari tab <strong>Kasir POS + Pre-Order aktif</strong> ditambah{' '}
+                    <strong>Pemasukan Lain</strong> (entri Arus Kas yang tidak dikenali sebagai POS/PO).
+                  </p>
+                  <ul className="list-disc pl-4 text-[11px] text-amber-900 space-y-0.5">
+                    {reconciliation.suspectedDuplicateManualCount > 0 && (
+                      <li>
+                        <strong>
+                          {reconciliation.suspectedDuplicateManualCount} mutasi Pemasukan Lain
+                        </strong>{' '}
+                        ({formatRupiah(reconciliation.suspectedDuplicateManualTotal)}) merujuk transaksi
+                        POS/PO — berpotensi terhitung ganda di Saldo GoPay Sistem.
+                      </li>
+                    )}
+                    {reconciliation.missingInCashflowCount > 0 && (
+                      <li>
+                        <strong>
+                          {reconciliation.missingInCashflowCount} transaksi POS/PO aktif
+                        </strong>{' '}
+                        ({formatRupiah(reconciliation.missingInCashflowTotal)}) belum tercatat atau
+                        pernah dihapus dari tabel Arus Kas.
+                      </li>
+                    )}
+                    {reconciliation.amountMismatchCount > 0 && (
+                      <li>
+                        <strong>
+                          {reconciliation.amountMismatchCount} mutasi POS/PO di Arus Kas
+                        </strong>{' '}
+                        nominalnya berbeda dari data POS/PO (selisih{' '}
+                        {formatRupiah(Math.abs(reconciliation.amountMismatchTotal))}).
+                      </li>
+                    )}
+                    {reconciliation.cancelledPOWithCashflowCount > 0 && (
+                      <li>
+                        <strong>
+                          {reconciliation.cancelledPOWithCashflowCount} PO berstatus Dibatalkan
+                        </strong>{' '}
+                        masih memiliki mutasi pembayaran di Arus Kas (
+                        {formatRupiah(reconciliation.cancelledPOWithCashflowTotal)}).
+                      </li>
+                    )}
+                    {reconciliation.suspectedDuplicateManualCount === 0 &&
+                      reconciliation.missingInCashflowCount === 0 &&
+                      reconciliation.amountMismatchCount === 0 &&
+                      reconciliation.cancelledPOWithCashflowCount === 0 && (
+                        <li>
+                          Total POS + Pre-Order aktif (
+                          {formatRupiah(reconciliation.posAndPoSystemTotal)}) berbeda dengan total
+                          mutasi POS/PO di Arus Kas (
+                          {formatRupiah(reconciliation.cashflowAutoNetTotal)}).
+                        </li>
+                      )}
+                  </ul>
+                </div>
+              </div>
+
+              {(reconciliation.missingOrders.length > 0 ||
+                reconciliation.suspectedDuplicateItems.length > 0 ||
+                reconciliation.amountMismatchItems.length > 0 ||
+                reconciliation.cancelledPOItems.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => setShowReconciliationDetail((v) => !v)}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100/60 text-[11px] font-semibold text-amber-900 inline-flex items-center gap-1 shrink-0"
+                >
+                  <span>
+                    {showReconciliationDetail ? 'Tutup Rincian Selisih' : 'Lihat Rincian Selisih'}
+                  </span>
+                  {showReconciliationDetail ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
+
+            {showReconciliationDetail && (
+              <div className="rounded-lg bg-white/95 border border-amber-200 divide-y divide-amber-100 max-h-52 overflow-y-auto">
+                {[
+                  ...reconciliation.suspectedDuplicateItems,
+                  ...reconciliation.missingOrders,
+                  ...reconciliation.amountMismatchItems,
+                  ...reconciliation.cancelledPOItems,
+                ].map((item) => (
+                  <div
+                    key={item.id}
+                    className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-stone-800 truncate">{item.label}</p>
+                      <p className="text-[10px] text-stone-500">{item.detail}</p>
+                    </div>
+                    <span className="font-extrabold text-amber-900 whitespace-nowrap shrink-0">
+                      {formatRupiah(Math.abs(item.amount))}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex flex-wrap items-center gap-2">

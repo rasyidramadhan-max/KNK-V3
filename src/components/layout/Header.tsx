@@ -41,6 +41,10 @@ export const PAGE_META: Record<TabId, { title: string; subtitle: string }> = {
     title: 'Arus Kas',
     subtitle: 'Pencatatan uang masuk dan keluar lengkap dengan export CSV',
   },
+  reconciliation: {
+    title: 'Rekonsiliasi Bank',
+    subtitle: 'Tarik pemasukan dari data GoPay Merchant & pengeluaran dari daftar pengeluaran GoPay',
+  },
   analytics: {
     title: 'Analitik & Margin',
     subtitle: 'Grafik tren omzet harian/bulanan, produk terlaris, dan alert margin aktual BOM',

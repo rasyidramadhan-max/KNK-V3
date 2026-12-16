@@ -10,6 +10,7 @@ import {
   CreditCard,
   Database,
   Flame,
+  Landmark,
   LayoutGrid,
   LogOut,
   Package,
@@ -54,6 +55,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ c
   { id: 'products', label: 'Katalog Produk', icon: Package },
   { id: 'ingredients', label: 'Bahan Baku & Nota', icon: ReceiptText },
   { id: 'cashflow', label: 'Arus Kas', icon: Wallet },
+  { id: 'reconciliation', label: 'Rekonsiliasi Bank', icon: Landmark },
   { id: 'analytics', label: 'Analitik & Margin', icon: BarChart3 },
   { id: 'assets', label: 'Aset & Inventaris', icon: Building2 },
 ];
