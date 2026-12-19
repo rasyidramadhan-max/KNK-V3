@@ -1311,27 +1311,36 @@ test('summarizeCookingSchedule groups active POs chronologically by kloter with 
   assert.equal(schedule.groups[2].label, 'Belum Masuk Kloter');
   assert.equal(schedule.groups[2].pos[0].id, 'PO-203');
 
-  // Full WA message includes all kloters, product summary, and PO customer entries
+  // Full WA message includes all kloters, product summary, grouped due dates, and PO customer entries
   const fullWaMsg = buildCookingScheduleWhatsAppMessage({
     schedule,
-    brandName: 'Kin & Krust',
+    brandName: 'Kin and Krust',
   });
-  assert.ok(fullWaMsg.includes('*JADWAL MASAK & DAFTAR PO — Kin & Krust*'));
-  assert.ok(fullWaMsg.includes('*KLO-120926*'));
-  assert.ok(fullWaMsg.includes('Pak Budi'));
-  assert.ok(fullWaMsg.includes('*KLO-121526*'));
-  assert.ok(fullWaMsg.includes('Ibu Melati'));
+  assert.ok(fullWaMsg.includes('*KIN AND KRUST — PRODUKSI & PO*'));
+  assert.ok(fullWaMsg.includes('📅 Rabu, 9 Des 2026 | Batch: KLO-120926'));
+  assert.ok(fullWaMsg.includes('*📦 REKAP TOTAL PRODUKSI (6 pcs)*'));
+  assert.ok(fullWaMsg.includes('*📅 KIRIM / AMBIL: 10 DES*'));
+  assert.ok(fullWaMsg.includes('*1. Pak Budi* (#PO-202)'));
+  assert.ok(fullWaMsg.includes('   ↳ 6 '));
+  assert.ok(fullWaMsg.includes('   _Status: Diproses (0/6)_'));
+  assert.ok(fullWaMsg.includes('📅 Selasa, 15 Des 2026 | Batch: KLO-121526'));
+  assert.ok(fullWaMsg.includes('*1. Ibu Melati* (#PO-201)'));
+  assert.ok(fullWaMsg.includes('   _Status: Menunggu (4/10)_'));
+  assert.ok(fullWaMsg.includes('📊 *Progress: 4/10 pcs* (Sisa: 6 pcs)'));
   assert.ok(fullWaMsg.includes('Kafe Senja'));
 
-  // Single kloter WA message isolates only targetGroupKey
+  // Single kloter WA message isolates only targetGroupKey with exact readable layout
   const singleWaMsg = buildCookingScheduleWhatsAppMessage({
     schedule,
-    brandName: 'Kin & Krust',
+    brandName: 'Kin and Krust',
     targetGroupKey: 'klo-121526',
   });
-  assert.ok(singleWaMsg.includes('*KLO-121526*'));
-  assert.ok(singleWaMsg.includes('Ibu Melati'));
+  assert.ok(singleWaMsg.includes('*KIN AND KRUST — PRODUKSI & PO*'));
+  assert.ok(singleWaMsg.includes('📅 Selasa, 15 Des 2026 | Batch: KLO-121526'));
+  assert.ok(singleWaMsg.includes('*1. Ibu Melati* (#PO-201)'));
+  assert.ok(singleWaMsg.includes('📊 *Progress: 4/10 pcs* (Sisa: 6 pcs)'));
   assert.ok(!singleWaMsg.includes('Pak Budi'));
+  assert.ok(!singleWaMsg.includes('Total Semua Batch'));
 
   const waUrl = buildWhatsAppTextShareUrl(singleWaMsg);
   assert.ok(waUrl.startsWith('https://wa.me/?text='));
@@ -1927,4 +1936,80 @@ test('analyzeCashflowVsGopaySystem pinpoints missing, edited, cancelled PO, and 
   assert.equal(diag.suspectedDuplicateManualTotal, 50000);
 });
 
+test('buildCookingScheduleWhatsAppMessage formats single batch grouped by KIRIM / AMBIL date with exact spacing', () => {
+  const base = createFixtureState();
+  const samplePOs: PreOrder[] = [
+    {
+      ...base.preorders[0],
+      id: 'PO-204298',
+      customer: 'Dieska',
+      dueDate: '2026-12-20',
+      status: 'Menunggu',
+      productionGroup: 'KLO-122026',
+      items: [
+        { id: 'P-MW', name: 'Matilda Whole 20cm', price: 250000, qty: 1 },
+        { id: 'P-GC', name: 'Gift Card', price: 15000, qty: 1 },
+      ],
+    },
+    {
+      ...base.preorders[0],
+      id: 'PO-377546',
+      customer: 'Hernadi',
+      dueDate: '2026-12-20',
+      status: 'Menunggu',
+      productionGroup: 'KLO-122026',
+      items: [{ id: 'P-MS', name: 'Matilda Slice', price: 45000, qty: 2 }],
+    },
+    {
+      ...base.preorders[0],
+      id: 'PO-612830',
+      customer: 'Hera',
+      dueDate: '2026-12-21',
+      status: 'Menunggu',
+      productionGroup: 'KLO-122026',
+      items: [
+        { id: 'P-SBC', name: 'Salt Bread Choco', price: 22000, qty: 4 },
+        { id: 'P-SBO', name: 'Salt Bread Original', price: 18000, qty: 2 },
+      ],
+    },
+  ];
 
+  const schedule = summarizeCookingSchedule(samplePOs, []);
+  const msg = buildCookingScheduleWhatsAppMessage({
+    schedule,
+    brandName: 'Kin and Krust',
+    targetGroupKey: 'klo-122026',
+  });
+
+  const expected = [
+    '*KIN AND KRUST — PRODUKSI & PO*',
+    '📅 Minggu, 20 Des 2026 | Batch: KLO-122026',
+    '',
+    '*📦 REKAP TOTAL PRODUKSI (10 pcs)*',
+    '• Salt Bread Choco: 4',
+    '• Matilda Slice: 2',
+    '• Salt Bread Original: 2',
+    '• Matilda Whole 20cm: 1',
+    '• Gift Card: 1',
+    '',
+    '━━━━━━━━━━━━━━━━━━',
+    '*📅 KIRIM / AMBIL: 20 DES*',
+    '*1. Dieska* (#PO-204298)',
+    '   ↳ 1 Matilda Whole 20cm · 1 Gift Card',
+    '   _Status: Menunggu (0/2)_',
+    '',
+    '*2. Hernadi* (#PO-377546)',
+    '   ↳ 2 Matilda Slice',
+    '   _Status: Menunggu (0/2)_',
+    '',
+    '*📅 KIRIM / AMBIL: 21 DES*',
+    '*3. Hera* (#PO-612830)',
+    '   ↳ 4 Salt Bread Choco · 2 Salt Bread Original',
+    '   _Status: Menunggu (0/6)_',
+    '',
+    '━━━━━━━━━━━━━━━━━━',
+    '📊 *Progress: 0/10 pcs* (Sisa: 10 pcs)',
+  ].join('\n');
+
+  assert.equal(msg, expected);
+});

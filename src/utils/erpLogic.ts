@@ -2774,65 +2774,157 @@ export function summarizeCookingSchedule(
   };
 }
 
+const WA_ID_WEEKDAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const WA_ID_MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
+function parseYmdDateParts(dateStr: string): { year: number; month: number; day: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(safeText(dateStr, '').trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { year, month, day };
+}
+
+function formatLongIndonesianDate(dateStr: string): string {
+  const parts = parseYmdDateParts(dateStr);
+  if (!parts) return '';
+  const dt = new Date(parts.year, parts.month - 1, parts.day);
+  if (Number.isNaN(dt.getTime())) return '';
+  const weekday = WA_ID_WEEKDAYS[dt.getDay()] || '';
+  const month = WA_ID_MONTHS_SHORT[parts.month - 1] || '';
+  return `${weekday}, ${parts.day} ${month} ${parts.year}`;
+}
+
+function formatDueDateSectionLabel(dueDate: string): string {
+  const clean = safeText(dueDate, '').trim();
+  if (!clean || clean === '-') return 'BELUM DIJADWALKAN';
+  const parts = parseYmdDateParts(clean);
+  if (!parts) return clean.toUpperCase();
+  const month = (WA_ID_MONTHS_SHORT[parts.month - 1] || '').toUpperCase();
+  return `${parts.day} ${month}`;
+}
+
 export function buildCookingScheduleWhatsAppMessage(params: {
   schedule: CookingScheduleSummary;
   brandName?: string;
   targetGroupKey?: string;
 }): string {
   const storeName = safeText(params.brandName, 'Toko Kami').trim() || 'Toko Kami';
+  const storeHeading = storeName.toUpperCase();
   const allGroups = Array.isArray(params.schedule?.groups) ? params.schedule.groups : [];
   const targetGroups = params.targetGroupKey
     ? allGroups.filter((g) => g.groupKey === params.targetGroupKey)
     : allGroups;
 
   if (targetGroups.length === 0) {
-    return `*JADWAL MASAK & DAFTAR PO — ${storeName}*\nTidak ada jadwal masak PO aktif saat ini.`;
+    return `*${storeHeading} — PRODUKSI & PO*\nTidak ada jadwal produksi PO aktif saat ini.`;
   }
 
+  const DIVIDER = '━━━━━━━━━━━━━━━━━━';
   const lines: string[] = [];
-  lines.push(`*JADWAL MASAK & DAFTAR PO — ${storeName}*`);
-  if (!params.targetGroupKey) {
-    lines.push(
-      `Ringkasan: ${targetGroups.length} kloter · ${params.schedule.totalPOs} PO aktif · Sisa masak ${params.schedule.totalRemainPcs}/${params.schedule.totalPcs} pcs`
-    );
-  }
+  lines.push(`*${storeHeading} — PRODUKSI & PO*`);
 
-  for (const group of targetGroups) {
-    lines.push('');
-    const datePart = group.scheduleDateLabel ? ` (${group.scheduleDateLabel})` : '';
-    const statusPart =
-      group.remainPcs > 0
-        ? `Sisa masak ${group.remainPcs}/${group.totalPcs} pcs`
-        : `Semua ${group.totalPcs} pcs siap`;
-    lines.push(`*${group.label}*${datePart} — ${group.poCount} PO · ${statusPart}`);
+  targetGroups.forEach((group, groupIdx) => {
+    if (groupIdx > 0) {
+      lines.push('');
+      lines.push(DIVIDER);
+      lines.push('');
+    }
+
+    const scheduleYmd = parseDateFromKloter(group.groupName) || group.scheduleDateYmd;
+    const longDate = formatLongIndonesianDate(scheduleYmd);
+    if (longDate) {
+      lines.push(`📅 ${longDate} | Batch: ${group.label}`);
+    } else {
+      lines.push(`📅 Batch: ${group.label}`);
+    }
 
     if (group.productTotals.length > 0) {
-      lines.push('*Rekap Masak:*');
+      lines.push('');
+      lines.push(`*📦 REKAP TOTAL PRODUKSI (${group.totalPcs} pcs)*`);
       for (const prod of group.productTotals) {
-        const qtyLabel =
+        const qtyText =
           prod.remainQty === prod.totalQty
-            ? `${prod.totalQty} pcs`
-            : `sisa ${prod.remainQty}/${prod.totalQty} pcs`;
-        lines.push(`- ${prod.name}: ${qtyLabel}`);
+            ? `${prod.totalQty}`
+            : `${prod.totalQty} (sisa ${prod.remainQty})`;
+        lines.push(`• ${prod.name}: ${qtyText}`);
       }
     }
 
     if (group.pos.length > 0) {
-      lines.push('*Daftar PO:*');
-      group.pos.forEach((po, idx) => {
-        const itemsText = po.itemsSummary
-          .map((it) => `${it.name} x${it.orderedQty}`)
-          .join(', ');
-        const progText =
-          po.remainPcs > 0 ? `${po.producedPcs}/${po.totalPcs} pcs` : `Siap (${po.totalPcs} pcs)`;
-        lines.push(
-          `${idx + 1}. *${po.id}* — ${po.customer} (Ambil: ${po.dueDate} · ${po.status} · ${progText})`
-        );
-        if (itemsText) {
-          lines.push(`   • ${itemsText}`);
+      lines.push('');
+      lines.push(DIVIDER);
+
+      const dueDateMap = new Map<string, CookingSchedulePOEntry[]>();
+      for (const po of group.pos) {
+        const key = safeText(po.dueDate, '-').trim() || '-';
+        const bucket = dueDateMap.get(key);
+        if (bucket) {
+          bucket.push(po);
+        } else {
+          dueDateMap.set(key, [po]);
         }
+      }
+
+      const sortedDueKeys = Array.from(dueDateMap.keys()).sort((a, b) => {
+        const aMissing = !a || a === '-';
+        const bMissing = !b || b === '-';
+        if (aMissing !== bMissing) return aMissing ? 1 : -1;
+        return a.localeCompare(b);
       });
+
+      let poCounter = 0;
+      for (const dueKey of sortedDueKeys) {
+        const dueEntries = dueDateMap.get(dueKey) || [];
+        lines.push(`*📅 KIRIM / AMBIL: ${formatDueDateSectionLabel(dueKey)}*`);
+        for (const po of dueEntries) {
+          poCounter += 1;
+          const displayId = po.id.startsWith('#') ? po.id : `#${po.id}`;
+          lines.push(`*${poCounter}. ${po.customer}* (${displayId})`);
+          const itemsText = po.itemsSummary
+            .map((it) => `${it.orderedQty} ${it.name}`)
+            .join(' · ');
+          if (itemsText) {
+            lines.push(`   ↳ ${itemsText}`);
+          }
+          lines.push(`   _Status: ${po.status} (${po.producedPcs}/${po.totalPcs})_`);
+          lines.push('');
+        }
+      }
+    } else {
+      lines.push('');
     }
+
+    lines.push(DIVIDER);
+    lines.push(
+      `📊 *Progress: ${group.producedPcs}/${group.totalPcs} pcs* (Sisa: ${group.remainPcs} pcs)`
+    );
+  });
+
+  if (targetGroups.length > 1) {
+    const totalPOs = targetGroups.reduce((sum, g) => sum + g.poCount, 0);
+    const totalPcs = targetGroups.reduce((sum, g) => sum + g.totalPcs, 0);
+    const totalProduced = targetGroups.reduce((sum, g) => sum + g.producedPcs, 0);
+    const totalRemain = targetGroups.reduce((sum, g) => sum + g.remainPcs, 0);
+    lines.push('');
+    lines.push(
+      `📊 *Total Semua Batch (${targetGroups.length} batch · ${totalPOs} PO): ${totalProduced}/${totalPcs} pcs* (Sisa: ${totalRemain} pcs)`
+    );
   }
 
   return lines.join('\n');
