@@ -1134,6 +1134,7 @@ export function applyPurchaseNota(
     recordCashflow: boolean;
     nowIso?: string;
     cashflowId?: string;
+    receiptPhotoId?: string;
   }
 ): { ok: true; nextState: AppState; nota: PurchaseNota } | { ok: false; error: string } {
   if (params.items.length === 0) {
@@ -1143,6 +1144,7 @@ export function applyPurchaseNota(
   const extraFee = Math.max(0, Number(params.extraFee) || 0);
   const grandTotal =
     params.items.reduce((sum, item) => sum + Number(item.actualTotal), 0) + extraFee;
+  const cleanPhotoId = safeText(params.receiptPhotoId, '').trim();
 
   const nota: PurchaseNota = {
     id: params.notaNo.trim(),
@@ -1151,6 +1153,7 @@ export function applyPurchaseNota(
     extraFee,
     total: grandTotal,
     items: params.items.map((it) => ({ ...it })),
+    ...(cleanPhotoId ? { receiptPhotoId: cleanPhotoId } : {}),
   };
 
   const nowIso = params.nowIso || new Date().toISOString();
@@ -1201,6 +1204,7 @@ export function applyPurchaseNota(
             category: 'Belanja Bahan Baku',
             note: `Nota #${nota.id} (${nota.supplier}) - ${params.items.length} item`,
             amount: grandTotal,
+            ...(cleanPhotoId ? { receiptPhotoId: cleanPhotoId } : {}),
           },
           ...state.cashflow,
         ]
@@ -1577,6 +1581,7 @@ export interface CashflowMutationPayload {
   amount: number;
   note: string;
   date?: string;
+  receiptPhotoId?: string;
 }
 
 export function createCashflowEntry(
@@ -1607,6 +1612,7 @@ export function createCashflowEntry(
     dateIso = cleanDateInput;
   }
 
+  const cleanPhotoId = safeText(payload.receiptPhotoId, '').trim();
   const entry: CashflowEntry = {
     id: safeText(payload.id, '').trim() || `CF-${Date.now().toString().slice(-6)}`,
     date: dateIso,
@@ -1614,6 +1620,7 @@ export function createCashflowEntry(
     category,
     note,
     amount,
+    ...(cleanPhotoId ? { receiptPhotoId: cleanPhotoId } : {}),
   };
 
   return {
@@ -1647,6 +1654,11 @@ export function updateCashflowEntry(
     return { ok: false, error: 'Nominal mutasi kas harus lebih dari 0.' };
   }
 
+  const nextPhotoId =
+    payload.receiptPhotoId !== undefined
+      ? safeText(payload.receiptPhotoId, '').trim()
+      : existing.receiptPhotoId;
+
   const updated: CashflowEntry = {
     ...existing,
     type: payload.type === 'masuk' ? 'masuk' : 'keluar',
@@ -1656,6 +1668,7 @@ export function updateCashflowEntry(
     date: payload.date
       ? resolveEditedCashflowDate(existing.date, payload.date)
       : existing.date,
+    ...(nextPhotoId ? { receiptPhotoId: nextPhotoId } : { receiptPhotoId: undefined }),
   };
 
   return {

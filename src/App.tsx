@@ -12,6 +12,8 @@ import { BrandModal } from './components/modals/BrandModal';
 import { CashflowModal } from './components/modals/CashflowModal';
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { IngredientModal } from './components/modals/IngredientModal';
+import { InvoicePhotoModal, type InvoicePhotoTarget } from './components/modals/InvoicePhotoModal';
+import { InvoiceScanModal } from './components/modals/InvoiceScanModal';
 import { PayBatchPOModal } from './components/modals/PayBatchPOModal';
 import { PayPOModal } from './components/modals/PayPOModal';
 import { PreOrderModal, type PreOrderFormPayload } from './components/modals/PreOrderModal';
@@ -286,6 +288,9 @@ function loadInitialState(): AppState {
         items: safeParseArray<PurchaseItem>(n.items).filter(
           (it): it is PurchaseItem => Boolean(it && typeof it === 'object')
         ),
+        ...(typeof n.receiptPhotoId === 'string' && n.receiptPhotoId.trim()
+          ? { receiptPhotoId: n.receiptPhotoId.trim() }
+          : {}),
       }));
 
     const productions = (Array.isArray(parsed.productions) ? parsed.productions : [])
@@ -325,6 +330,9 @@ function loadInitialState(): AppState {
         category: safeText(c.category, 'Lainnya') || 'Lainnya',
         note: safeText(c.note, ''),
         amount: Number(c.amount) || 0,
+        ...(typeof c.receiptPhotoId === 'string' && c.receiptPhotoId.trim()
+          ? { receiptPhotoId: c.receiptPhotoId.trim() }
+          : {}),
       }));
 
     const assets: Asset[] = (Array.isArray(parsed.assets) ? parsed.assets : def.assets)
@@ -440,6 +448,9 @@ export default function App() {
   const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null);
   const [isPurchaseNotaOpen, setPurchaseNotaOpen] = useState(false);
   const [preselectIngId, setPreselectIngId] = useState<string | null>(null);
+  const [isInvoiceScanOpen, setInvoiceScanOpen] = useState(false);
+  const [invoiceScanMode, setInvoiceScanMode] = useState<'auto' | 'purchase' | 'expense'>('auto');
+  const [viewingInvoicePhoto, setViewingInvoicePhoto] = useState<InvoicePhotoTarget | null>(null);
   const [isStockAdjustModalOpen, setStockAdjustModalOpen] = useState(false);
   const [adjustingIngredient, setAdjustingIngredient] = useState<Ingredient | null>(null);
   const [adjustingInitialType, setAdjustingInitialType] = useState<'masuk' | 'keluar'>('masuk');
@@ -1232,6 +1243,93 @@ export default function App() {
     }
   };
 
+  const handleConfirmScannedPurchase = (payload: {
+    notaNo: string;
+    date: string;
+    supplier: string;
+    extraFee: number;
+    items: PurchaseItem[];
+    newIngredients: Ingredient[];
+    updatePrice: boolean;
+    recordCashflow: boolean;
+    receiptPhotoId: string;
+  }) => {
+    const seededNewIngredients: Ingredient[] = payload.newIngredients.map((ing) => ({
+      ...ing,
+      image: ing.image || getIngredientFallbackImage(ing.name, ing.unit),
+    }));
+    const workingState: AppState =
+      seededNewIngredients.length > 0
+        ? { ...state, ingredients: [...seededNewIngredients, ...state.ingredients] }
+        : state;
+
+    const marginImpact = simulatePurchaseNotaMarginImpact({
+      products: workingState.products,
+      ingredients: workingState.ingredients,
+      notaItems: payload.items,
+      updatePrice: payload.updatePrice,
+    });
+
+    const res = applyPurchaseNota(workingState, {
+      notaNo: payload.notaNo,
+      date: payload.date,
+      supplier: payload.supplier,
+      extraFee: payload.extraFee,
+      items: payload.items,
+      updatePrice: payload.updatePrice,
+      recordCashflow: payload.recordCashflow,
+      receiptPhotoId: payload.receiptPhotoId,
+    });
+    if (!res.ok) {
+      notify(res.error, 'error');
+      return;
+    }
+
+    commitState(res.nextState, true);
+    setInvoiceScanOpen(false);
+    const newIngInfo =
+      seededNewIngredients.length > 0
+        ? ` (+${seededNewIngredients.length} bahan baru)`
+        : '';
+    notify(`Nota ${res.nota.id} & foto faktur tersimpan${newIngInfo}!`, 'success');
+
+    if (marginImpact.impactedProducts.length > 0) {
+      const sampleNames = marginImpact.impactedProducts
+        .slice(0, 2)
+        .map((p) => `${p.name} (${p.statusLabel} ${p.newMarginPct}%)`)
+        .join(', ');
+      notify(
+        `Alert Margin Otomatis: Kenaikan harga bahan menggerus margin ${sampleNames}. Cek Analitik & Margin!`,
+        'error',
+        6500
+      );
+    }
+  };
+
+  const handleConfirmScannedExpense = (payload: {
+    date: string;
+    category: string;
+    amount: number;
+    note: string;
+    receiptPhotoId: string;
+  }) => {
+    const res = createCashflowEntry(state.cashflow, {
+      type: 'keluar',
+      date: payload.date,
+      category: payload.category,
+      amount: payload.amount,
+      note: payload.note,
+      receiptPhotoId: payload.receiptPhotoId,
+    });
+    if (!res.ok) {
+      notify(res.error, 'error');
+      return;
+    }
+    commitState({ ...state, cashflow: res.cashflow }, true);
+    setInvoiceScanOpen(false);
+    notify('Pengeluaran & foto bukti berhasil disimpan ke Arus Kas!', 'success');
+  };
+
   const handleSyncProductCostsFromBOM = (productIds?: string[]) => {
     const { nextProducts, updatedCount } = syncProductsCostFromBOM(
       state.products,
@@ -1491,6 +1589,8 @@ export default function App() {
     setIngredientModalOpen(false);
     setEditingIngredient(null);
     setPurchaseNotaOpen(false);
+    setInvoiceScanOpen(false);
+    setViewingInvoicePhoto(null);
     setStockAdjustModalOpen(false);
     setAdjustingIngredient(null);
     setCashflowModalOpen(false);
@@ -2084,6 +2184,20 @@ export default function App() {
                   setPreselectIngId(ingId || null);
                   setPurchaseNotaOpen(true);
                 }}
+                onOpenScanInvoice={() => {
+                  setInvoiceScanMode('purchase');
+                  setInvoiceScanOpen(true);
+                }}
+                onViewInvoicePhoto={(nota) => {
+                  if (!nota.receiptPhotoId) return;
+                  setViewingInvoicePhoto({
+                    photoId: nota.receiptPhotoId,
+                    title: `Faktur ${nota.id}`,
+                    subtitle: nota.supplier,
+                    amount: nota.total,
+                    date: nota.date,
+                  });
+                }}
                 onOpenStockAdjust={(ing, initialType = 'masuk') => {
                   setAdjustingIngredient(ing || null);
                   setAdjustingInitialType(initialType);
@@ -2102,6 +2216,20 @@ export default function App() {
                 onOpenNewCashflow={() => {
                   setEditingCashflow(null);
                   setCashflowModalOpen(true);
+                }}
+                onOpenScanInvoice={() => {
+                  setInvoiceScanMode('auto');
+                  setInvoiceScanOpen(true);
+                }}
+                onViewInvoicePhoto={(entry) => {
+                  if (!entry.receiptPhotoId) return;
+                  setViewingInvoicePhoto({
+                    photoId: entry.receiptPhotoId,
+                    title: entry.category,
+                    subtitle: entry.note,
+                    amount: entry.amount,
+                    date: entry.date,
+                  });
                 }}
                 onEditCashflow={(entry) => {
                   setEditingCashflow(entry);
@@ -2318,6 +2446,22 @@ export default function App() {
         onClose={() => setPurchaseNotaOpen(false)}
         onSave={handleSavePurchaseNota}
         onNotify={notify}
+      />
+
+      <InvoiceScanModal
+        isOpen={isInvoiceScanOpen}
+        initialMode={invoiceScanMode}
+        ingredients={state.ingredients}
+        products={state.products}
+        onClose={() => setInvoiceScanOpen(false)}
+        onConfirmPurchase={handleConfirmScannedPurchase}
+        onConfirmExpense={handleConfirmScannedExpense}
+        onNotify={notify}
+      />
+
+      <InvoicePhotoModal
+        target={viewingInvoicePhoto}
+        onClose={() => setViewingInvoicePhoto(null)}
       />
 
       <StockAdjustModal

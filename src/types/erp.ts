@@ -80,6 +80,7 @@ export interface PurchaseNota {
   extraFee: number;
   total: number;
   items: PurchaseItem[];
+  receiptPhotoId?: string;
 }
 
 export interface MaterialUsed {
@@ -156,6 +157,7 @@ export interface CashflowEntry {
   category: string;
   note: string;
   amount: number;
+  receiptPhotoId?: string;
 }
 
 export type IngredientMovementType = 'masuk' | 'keluar';

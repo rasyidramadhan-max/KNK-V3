@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, ReceiptText, SlidersHorizontal } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Camera, Image as ImageIcon, ReceiptText, SlidersHorizontal } from 'lucide-react';
 import type { Ingredient, IngredientMovement, PurchaseNota } from '../../types/erp';
 import { computeIngredientMetrics, getIngredientStockValue } from '../../utils/erpLogic';
 import { formatDate, formatRupiah, getIngredientFallbackImage } from '../../utils/format';
@@ -12,6 +12,8 @@ interface IngredientsViewProps {
   onOpenNewIngredient: () => void;
   onEditIngredient: (ing: Ingredient) => void;
   onOpenPurchaseNota: (preselectIngId?: string) => void;
+  onOpenScanInvoice: () => void;
+  onViewInvoicePhoto: (nota: PurchaseNota) => void;
   onOpenStockAdjust: (ing?: Ingredient, initialType?: 'masuk' | 'keluar') => void;
   onDeleteIngredient: (ing: Ingredient) => void;
 }
@@ -24,6 +26,8 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
   onOpenNewIngredient,
   onEditIngredient,
   onOpenPurchaseNota,
+  onOpenScanInvoice,
+  onViewInvoicePhoto,
   onOpenStockAdjust,
   onDeleteIngredient,
 }) => {
@@ -128,7 +132,15 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
             Kelola stok bahan, penyesuaian manual (+/-), dan transaksi keluar/masuk bahan
           </p>
         </div>
-        <div className="grid grid-cols-3 sm:flex gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={onOpenScanInvoice}
+            className="px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Camera className="w-3.5 h-3.5 shrink-0" />
+            <span>Foto Faktur</span>
+          </button>
           <button
             type="button"
             disabled={ingredients.length === 0}
@@ -575,7 +587,20 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
                     {formatRupiah(n.total)}
                   </span>
                 </div>
-                <p className="text-[10px] text-stone-400">{n.date}</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] text-stone-400">{n.date}</p>
+                  {n.receiptPhotoId && (
+                    <button
+                      type="button"
+                      onClick={() => onViewInvoicePhoto(n)}
+                      aria-label={`Lihat foto faktur ${n.id}`}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-bold"
+                    >
+                      <ImageIcon className="w-3 h-3" />
+                      <span>Lihat Foto</span>
+                    </button>
+                  )}
+                </div>
                 <p className="text-[11px] text-stone-600 leading-snug">
                   {(n.items || [])
                     .map(
@@ -598,13 +623,14 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
                 <th className="py-3 px-5 font-semibold">No. Nota &amp; Tanggal</th>
                 <th className="py-3 px-4 font-semibold">Supplier</th>
                 <th className="py-3 px-4 font-semibold">Rincian Item (Harga Aktual)</th>
+                <th className="py-3 px-4 font-semibold text-center">Bukti Foto</th>
                 <th className="py-3 px-5 font-semibold text-right">Total Nota</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100 tabular-nums">
               {purchases.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-8 text-center text-xs text-stone-400">
+                  <td colSpan={5} className="py-8 text-center text-xs text-stone-400">
                     Belum ada nota pembelian.
                   </td>
                 </tr>
@@ -624,6 +650,21 @@ export const IngredientsView: React.FC<IngredientsViewProps> = ({
                         )
                         .join(', ')}
                       {n.extraFee > 0 ? ` + Ongkir ${formatRupiah(n.extraFee)}` : ''}
+                    </td>
+                    <td className="py-3 px-4 text-center whitespace-nowrap">
+                      {n.receiptPhotoId ? (
+                        <button
+                          type="button"
+                          onClick={() => onViewInvoicePhoto(n)}
+                          aria-label={`Lihat foto faktur ${n.id}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[11px] font-bold transition"
+                        >
+                          <ImageIcon className="w-3.5 h-3.5" />
+                          <span>Lihat Foto</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-stone-300">—</span>
+                      )}
                     </td>
                     <td className="py-3 px-5 text-right text-xs font-extrabold text-rose-600 whitespace-nowrap">
                       {formatRupiah(n.total)}
